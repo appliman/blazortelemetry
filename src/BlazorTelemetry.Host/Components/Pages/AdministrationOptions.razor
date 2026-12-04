@@ -10,10 +10,10 @@
     private string _patterns = string.Empty;
     private string _recipients = string.Empty;
     private string? _webhookToken;
-    private string? _smtpPassword;
+    private string? _brevoApiKey;
     private string? _ntfyToken;
     private bool _clearWebhookToken;
-    private bool _clearSmtpPassword;
+    private bool _clearBrevoApiKey;
     private bool _clearNtfyToken;
     private bool _hasOverrides;
     private bool _saving;
@@ -23,8 +23,9 @@
     protected override void OnInitialized()
     {
         _form = OverrideStore.GetForEditing() ?? TelemetryOptionsOverrides.From(Options);
+        _form.DailyDigestEmail ??= new DailyDigestEmailOptions();
         _patterns = string.Join(Environment.NewLine, _form.SensitiveAttributePatterns);
-        _recipients = string.Join(Environment.NewLine, _form.Smtp.Recipients);
+        _recipients = string.Join(Environment.NewLine, _form.Brevo.Recipients);
         _hasOverrides = OverrideStore.HasOverrides;
     }
 
@@ -33,8 +34,8 @@
         _errors = [];
         _message = null;
         _form.SensitiveAttributePatterns = ParseLines(_patterns);
-        _form.Smtp.Recipients = ParseLines(_recipients);
-        _errors = TelemetryOptionsOverrideStore.Validate(_form);
+        _form.Brevo.Recipients = ParseLines(_recipients);
+        _errors = TelemetryOptionsOverrideStore.Validate(_form, _brevoApiKey, _clearBrevoApiKey);
         if (_errors.Count > 0)
         {
             return;
@@ -43,13 +44,13 @@
         _saving = true;
         try
         {
-            await OverrideStore.Save(_form, _webhookToken, _clearWebhookToken, _smtpPassword,
-                _clearSmtpPassword, _ntfyToken, _clearNtfyToken, CancellationToken.None);
+            await OverrideStore.Save(_form, _webhookToken, _clearWebhookToken, _brevoApiKey,
+                _clearBrevoApiKey, _ntfyToken, _clearNtfyToken, CancellationToken.None);
             _webhookToken = null;
-            _smtpPassword = null;
+            _brevoApiKey = null;
             _ntfyToken = null;
             _clearWebhookToken = false;
-            _clearSmtpPassword = false;
+            _clearBrevoApiKey = false;
             _clearNtfyToken = false;
             _hasOverrides = true;
             _message = "Overrides saved. Restart BlazorTelemetry to apply them.";
@@ -71,8 +72,9 @@
         {
             OverrideStore.Reset();
             _form = TelemetryOptionsOverrides.From(Options);
+            _form.DailyDigestEmail ??= new DailyDigestEmailOptions();
             _patterns = string.Join(Environment.NewLine, _form.SensitiveAttributePatterns);
-            _recipients = string.Join(Environment.NewLine, _form.Smtp.Recipients);
+            _recipients = string.Join(Environment.NewLine, _form.Brevo.Recipients);
             _hasOverrides = false;
             _errors = [];
             _message = "Overrides removed. Restart BlazorTelemetry to use the server configuration.";
@@ -117,8 +119,8 @@
         <section>
             <h2>Retention and storage</h2>
             <div class="options-grid">
-                <div><div class="form-floating"><InputNumber id="raw-retention" class="form-control" @bind-Value="_form.RawRetentionDays" placeholder="Raw retention" /><label for="raw-retention">Raw retention (days)</label></div><div class="form-text">Days to keep logs, traces, and requests.</div></div>
-                <div><div class="form-floating"><InputNumber id="metric-retention" class="form-control" @bind-Value="_form.MetricRetentionDays" placeholder="Metric retention" /><label for="metric-retention">Metric retention (days)</label></div><div class="form-text">Days to keep metric samples.</div></div>
+                <div><div class="form-floating"><InputNumber id="raw-retention" class="form-control" min="1" max="@BlazorTelemetryOptions.MAX_RETENTION_DAYS" @bind-Value="_form.RawRetentionDays" placeholder="Raw retention" /><label for="raw-retention">Raw retention (days)</label></div><div class="form-text">Days to keep logs, traces, and requests (1 to @BlazorTelemetryOptions.MAX_RETENTION_DAYS).</div></div>
+                <div><div class="form-floating"><InputNumber id="metric-retention" class="form-control" min="1" max="@BlazorTelemetryOptions.MAX_RETENTION_DAYS" @bind-Value="_form.MetricRetentionDays" placeholder="Metric retention" /><label for="metric-retention">Metric retention (days)</label></div><div class="form-text">Days to keep metric samples (1 to @BlazorTelemetryOptions.MAX_RETENTION_DAYS).</div></div>
                 <div><div class="form-floating"><InputNumber id="database-bytes" class="form-control" @bind-Value="_form.MaximumDatabaseBytes" placeholder="Database budget" /><label for="database-bytes">Maximum database size (bytes)</label></div><div class="form-text">Storage budget used by automatic cleanup.</div></div>
                 <div><div class="form-floating"><InputNumber id="db-pool" class="form-control" @bind-Value="_form.DbContextPoolSize" placeholder="Context pool" /><label for="db-pool">SQLite context pool size</label></div><div class="form-text">Maximum pooled Entity Framework contexts. Applied at startup.</div></div>
             </div>
@@ -155,15 +157,22 @@
         </section>
 
         <section>
-            <h2>Email notifications</h2>
+            <h2>Email notifications (Brevo)</h2>
             <div class="options-grid">
-                <div><div class="form-floating"><InputText id="smtp-host" class="form-control" @bind-Value="_form.Smtp.Host" placeholder="SMTP host" /><label for="smtp-host">SMTP host</label></div><div class="form-text">Mail server hostname; blank disables email delivery.</div></div>
-                <div><div class="form-floating"><InputNumber id="smtp-port" class="form-control" @bind-Value="_form.Smtp.Port" placeholder="SMTP port" /><label for="smtp-port">SMTP port</label></div><div class="form-text">TCP port used by the mail server.</div></div>
-                <div class="form-check form-switch"><InputCheckbox id="smtp-tls" class="form-check-input" @bind-Value="_form.Smtp.UseTls" /><label class="form-check-label" for="smtp-tls">Use TLS</label><div class="form-text">Encrypt the SMTP connection.</div></div>
-                <div><div class="form-floating"><InputText id="smtp-user" class="form-control" @bind-Value="_form.Smtp.UserName" placeholder="SMTP user" /><label for="smtp-user">SMTP username</label></div><div class="form-text">Optional account name for server authentication.</div></div>
-                <div><div class="form-floating"><InputText id="smtp-password" type="password" class="form-control" @bind-Value="_smtpPassword" placeholder="SMTP password" autocomplete="new-password" /><label for="smtp-password">SMTP password</label></div><div class="form-text">Leave blank to keep the current password.</div><div class="form-check"><InputCheckbox id="clear-smtp-password" class="form-check-input" @bind-Value="_clearSmtpPassword" /><label class="form-check-label" for="clear-smtp-password">Clear current password</label></div></div>
-                <div><div class="form-floating"><InputText id="smtp-from" class="form-control" @bind-Value="_form.Smtp.From" placeholder="Sender address" /><label for="smtp-from">Sender address</label></div><div class="form-text">From address on alert emails.</div></div>
-                <div><div class="form-floating"><InputTextArea id="smtp-recipients" class="form-control" @bind-Value="_recipients" placeholder="Recipients" /><label for="smtp-recipients">Recipients</label></div><div class="form-text">One alert recipient email address per line.</div></div>
+                <div><div class="form-floating"><InputText id="brevo-api-key" type="password" class="form-control" @bind-Value="_brevoApiKey" placeholder="Brevo API key" maxlength="512" autocomplete="new-password" /><label for="brevo-api-key">Brevo API key</label></div><div class="form-text">Brevo transactional email API key; blank disables email delivery if no key is stored. Leave blank to keep the current value.</div><div class="form-check"><InputCheckbox id="clear-brevo-api-key" class="form-check-input" @bind-Value="_clearBrevoApiKey" /><label class="form-check-label" for="clear-brevo-api-key">Clear current API key</label></div></div>
+                <div><div class="form-floating"><InputText id="brevo-from" type="email" class="form-control" @bind-Value="_form.Brevo.From" placeholder="Sender address" maxlength="254" autocomplete="email" /><label for="brevo-from">Sender address</label></div><div class="form-text">Verified Brevo sender email address on alert emails.</div></div>
+                <div><div class="form-floating"><InputText id="brevo-from-name" class="form-control" @bind-Value="_form.Brevo.FromName" placeholder="Sender name" maxlength="100" /><label for="brevo-from-name">Sender name</label></div><div class="form-text">Display name shown as the sender on alert emails.</div></div>
+                <div><div class="form-floating"><InputTextArea id="brevo-recipients" class="form-control" @bind-Value="_recipients" placeholder="Recipients" /><label for="brevo-recipients">Recipients</label></div><div class="form-text">One alert recipient email address per line.</div></div>
+            </div>
+        </section>
+
+        <section>
+            <h2>Daily Digest email</h2>
+            <div class="options-grid">
+                <div class="form-check form-switch"><InputCheckbox id="daily-digest-enabled" class="form-check-input" @bind-Value="_form.DailyDigestEmail.Enabled" /><label class="form-check-label" for="daily-digest-enabled">Enable daily digest email</label><div class="form-text">Sends yesterday's grouped errors and slowdowns once a day via Brevo.</div></div>
+                <div><div class="form-floating"><InputText id="daily-digest-time" type="time" class="form-control" @bind-Value="_form.DailyDigestEmail.SendTime" placeholder="08:00" /><label for="daily-digest-time">Send time (local)</label></div><div class="form-text">Local server time in HH:mm format (default 08:00).</div></div>
+                <div><div class="form-floating"><InputText id="daily-digest-recipient" type="email" class="form-control" @bind-Value="_form.DailyDigestEmail.RecipientEmail" placeholder="Recipient email" maxlength="254" autocomplete="email" /><label for="daily-digest-recipient">Recipient email</label></div><div class="form-text">Email address that receives the daily digest report via Brevo.</div></div>
+                <div><div class="form-floating"><InputNumber id="daily-digest-slow-ms" class="form-control" min="0" @bind-Value="_form.DailyDigestEmail.SlowThresholdMs" placeholder="Slowness threshold" /><label for="daily-digest-slow-ms">Slowness threshold (ms)</label></div><div class="form-text">Minimum duration in milliseconds to include in slowdowns (default 10,000 ms).</div></div>
             </div>
         </section>
 

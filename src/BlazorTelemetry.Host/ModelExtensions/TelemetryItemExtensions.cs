@@ -75,4 +75,30 @@ public static class TelemetryItemExtensions
         return result.Data!;
     }
 
+    public static async Task<DailyDigestReport> GetDailyDigest(
+        this IMediator mediator,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        double slowThresholdMs,
+        string? serviceName,
+        string? excludedServiceName,
+        CancellationToken cancellationToken,
+        bool includeDetails = false,
+        int maxGroupsPerApplication = 50)
+    {
+        var result = await mediator.Send(new GetDailyDigestRequest(
+            fromUtc,
+            toUtc,
+            slowThresholdMs,
+            serviceName,
+            excludedServiceName,
+            includeDetails,
+            maxGroupsPerApplication), cancellationToken);
+        if (result.HasError)
+        {
+            throw new InvalidOperationException(result.BrokenRules[0].Message);
+        }
+        return result.Data!;
+    }
+
 }

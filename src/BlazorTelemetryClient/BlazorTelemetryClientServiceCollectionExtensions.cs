@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -258,8 +259,34 @@ public static class BlazorTelemetryClientServiceCollectionExtensions
             metrics.AddMeter(meter);
         }
 
+        metrics.AddView(instrument => ShouldDropMetric(instrument) ? MetricStreamConfiguration.Drop : null);
         metrics.AddOtlpExporter(exporter => ConfigureExporter(exporter, options, OtlpSignal.Metrics));
         options.ConfigureMetrics?.Invoke(metrics);
+    }
+
+    private static bool ShouldDropMetric(Instrument instrument)
+    {
+        if (string.Equals(instrument.Name, "dns.lookup.duration", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (instrument.Name is "aspnetcore.components.render_diff.size"
+            or "aspnetcore.components.update_parameters.duration"
+            or "aspnetcore.components.update_parameters")
+        {
+            return true;
+        }
+
+        var meterName = instrument.Meter.Name;
+        if (meterName.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal)
+            && !meterName.StartsWith("Microsoft.AspNetCore.Components", StringComparison.Ordinal))
+        {
+            var result = !string.Equals(instrument.Name, "http.server.active_requests", StringComparison.Ordinal);
+            return result;
+        }
+
+        return false;
     }
 
     private static ResourceBuilder CreateResource(BlazorTelemetryClientOptions options)
