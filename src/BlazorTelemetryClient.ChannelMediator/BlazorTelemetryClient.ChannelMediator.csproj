@@ -5,7 +5,7 @@
     <Features>$(Features);runtime-async=on</Features>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>2.0.4.0</Version>
+    <Version>2.0.5.0</Version>
     <AssemblyName>BlazorTelemetryClient.ChannelMediator</AssemblyName>
     <RootNamespace>BlazorTelemetry.Client.ChannelMediator</RootNamespace>
 
