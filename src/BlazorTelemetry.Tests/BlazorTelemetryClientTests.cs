@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
 
 namespace BlazorTelemetry.Tests;
 
@@ -66,7 +67,7 @@ public sealed class BlazorTelemetryClientTests
         Assert.True(options.EntityFrameworkCoreInstrumentationEnabled);
         Assert.True(options.EntityFrameworkMetricsEnabled);
         Assert.True(options.HttpClientInstrumentationEnabled);
-        Assert.True(options.RuntimeInstrumentationEnabled);
+        Assert.False(options.RuntimeInstrumentationEnabled);
         Assert.False(options.CaptureDatabaseStatements);
         Assert.True(options.CaptureClientAddress);
         Assert.True(options.CaptureNetworkAddresses);
@@ -84,6 +85,67 @@ public sealed class BlazorTelemetryClientTests
         Assert.Equal(OtlpExportProtocol.Grpc, options.Protocol);
         Assert.Equal(512, options.MaximumExportQueueSize);
         Assert.Equal(128, options.MaximumExportBatchSize);
+    }
+
+    [Fact]
+    public void AddBlazorTelemetryDropsUnusedHighVolumeMetrics()
+    {
+        var exportedMetrics = new List<string>();
+        var services = new ServiceCollection();
+
+        services.AddBlazorTelemetry(options =>
+        {
+            options.ServiceName = "metric-filter-service";
+            options.ProcessInstrumentationEnabled = false;
+            options.ConfigureMetrics = metrics => metrics.AddReader(
+                new OpenTelemetry.Metrics.PeriodicExportingMetricReader(new CollectingMetricExporter(exportedMetrics)));
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var meterProvider = provider.GetRequiredService<OpenTelemetry.Metrics.MeterProvider>();
+
+        using var dnsMeter = new Meter("System.Net.NameResolution");
+        dnsMeter.CreateHistogram<double>("dns.lookup.duration").Record(12.5);
+
+        using var httpMeter = new Meter("System.Net.Http");
+        httpMeter.CreateHistogram<double>("http.client.request.duration").Record(45.0);
+
+        using var hostingMeter = new Meter("Microsoft.AspNetCore.Hosting");
+        hostingMeter.CreateUpDownCounter<long>("http.server.active_requests").Add(1);
+        hostingMeter.CreateHistogram<double>("http.server.request.duration").Record(15.0);
+
+        using var routingMeter = new Meter("Microsoft.AspNetCore.Routing");
+        routingMeter.CreateCounter<long>("aspnetcore.routing.match_attempts").Add(1);
+
+        using var blazorMeter = new Meter("Microsoft.AspNetCore.Components.Lifecycle");
+        blazorMeter.CreateHistogram<long>("aspnetcore.components.render_diff.size").Record(128);
+        blazorMeter.CreateHistogram<double>("aspnetcore.components.update_parameters.duration").Record(2.0);
+        blazorMeter.CreateHistogram<double>("aspnetcore.components.render_diff.duration").Record(1.5);
+
+        meterProvider.ForceFlush();
+
+        Assert.DoesNotContain("dns.lookup.duration", exportedMetrics);
+        Assert.DoesNotContain("http.server.request.duration", exportedMetrics);
+        Assert.DoesNotContain("aspnetcore.routing.match_attempts", exportedMetrics);
+        Assert.DoesNotContain("aspnetcore.components.render_diff.size", exportedMetrics);
+        Assert.DoesNotContain("aspnetcore.components.update_parameters.duration", exportedMetrics);
+
+        Assert.Contains("http.client.request.duration", exportedMetrics);
+        Assert.Contains("http.server.active_requests", exportedMetrics);
+        Assert.Contains("aspnetcore.components.render_diff.duration", exportedMetrics);
+    }
+
+    private sealed class CollectingMetricExporter(List<string> names) : OpenTelemetry.BaseExporter<OpenTelemetry.Metrics.Metric>
+    {
+        public override OpenTelemetry.ExportResult Export(in OpenTelemetry.Batch<OpenTelemetry.Metrics.Metric> batch)
+        {
+            foreach (var metric in batch)
+            {
+                names.Add(metric.Name);
+            }
+
+            return OpenTelemetry.ExportResult.Success;
+        }
     }
 
     [Fact]

@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Mail;
 using System.Net.Http.Headers;
 using System.Text;
 using BlazorTelemetry.Core;
@@ -24,7 +22,7 @@ internal sealed class NotificationDeliveryService(
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    private async Task DispatchPending(CancellationToken cancellationToken)
+    internal async Task DispatchPending(CancellationToken cancellationToken)
     {
         using var scope = scopeFactory.CreateScope();
         var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
@@ -43,7 +41,11 @@ internal sealed class NotificationDeliveryService(
             {
                 await Send(delivery, cancellationToken);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
             {
                 error = exception.Message;
                 logger.LogWarning(exception, "Notification delivery failed on {Channel} for incident {IncidentId}.", delivery.Channel, delivery.IncidentId);
@@ -110,23 +112,8 @@ internal sealed class NotificationDeliveryService(
         response.EnsureSuccessStatusCode();
     }
 
-    private async Task SendEmail(NotificationDelivery delivery, CancellationToken cancellationToken)
+    private Task SendEmail(NotificationDelivery delivery, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(options.Smtp.Host) || string.IsNullOrWhiteSpace(options.Smtp.From) || options.Smtp.Recipients.Length == 0)
-        {
-            throw new InvalidOperationException("SMTP configuration is incomplete.");
-        }
-
-        using var message = new MailMessage { From = new MailAddress(options.Smtp.From), Subject = "BlazorTelemetry · alert", Body = delivery.PayloadJson };
-        foreach (var recipient in options.Smtp.Recipients)
-        {
-            message.To.Add(recipient);
-        }
-        using var client = new SmtpClient(options.Smtp.Host, options.Smtp.Port)
-        {
-            EnableSsl = options.Smtp.UseTls,
-            Credentials = string.IsNullOrWhiteSpace(options.Smtp.UserName) ? CredentialCache.DefaultNetworkCredentials : new NetworkCredential(options.Smtp.UserName, options.Smtp.Password)
-        };
-        await client.SendMailAsync(message, cancellationToken);
+        return BrevoEmail.Send(httpClientFactory, options.Brevo, "BlazorTelemetry · alert", delivery.PayloadJson, cancellationToken);
     }
 }

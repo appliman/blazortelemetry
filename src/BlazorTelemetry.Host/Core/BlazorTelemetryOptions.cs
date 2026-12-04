@@ -3,10 +3,11 @@ namespace BlazorTelemetry.Core;
 public sealed class BlazorTelemetryOptions
 {
     public const string SECTION_NAME = "BlazorTelemetry";
+    public const int MAX_RETENTION_DAYS = 7;
 
     public string ConnectionString { get; set; } = "Data Source=blazor-telemetry.db";
     public int RawRetentionDays { get; set; } = 7;
-    public int MetricRetentionDays { get; set; } = 30;
+    public int MetricRetentionDays { get; set; } = 7;
     public long MaximumDatabaseBytes { get; set; } = 10L * 1024 * 1024 * 1024;
     public int QueueCapacity { get; set; } = 16;
     public int IngestionAcknowledgementTimeoutSeconds { get; set; } = 30;
@@ -24,6 +25,7 @@ public sealed class BlazorTelemetryOptions
     public string[] AutoLoginAllowedApplications { get; set; } = [];
     public string[] SensitiveAttributePatterns { get; set; } = ["password", "secret", "token", "authorization", "cookie"];
     public WebhookOptions Webhook { get; set; } = new();
-    public SmtpOptions Smtp { get; set; } = new();
+    public BrevoOptions Brevo { get; set; } = new();
     public NtfyOptions Ntfy { get; set; } = new();
+    public DailyDigestEmailOptions DailyDigestEmail { get; set; } = new();
 }

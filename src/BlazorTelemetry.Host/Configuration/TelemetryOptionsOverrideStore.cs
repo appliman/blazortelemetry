@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Mail;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BlazorTelemetry.Core;
@@ -25,9 +28,22 @@ public sealed class TelemetryOptionsOverrideStore
         var databasePath = Path.GetFullPath(new SqliteConnectionStringBuilder(connectionString).DataSource);
         _path = Path.Combine(Path.GetDirectoryName(databasePath)!, "blazor-telemetry-options.json");
         _startupOverrides = Read(out var plaintextSecrets);
-        if (_startupOverrides is not null && Validate(_startupOverrides).Count > 0)
+        if (_startupOverrides is not null)
         {
-            throw new InvalidDataException("The saved telemetry options are invalid.");
+            if (_startupOverrides.RawRetentionDays > BlazorTelemetryOptions.MAX_RETENTION_DAYS)
+            {
+                _startupOverrides.RawRetentionDays = BlazorTelemetryOptions.MAX_RETENTION_DAYS;
+            }
+
+            if (_startupOverrides.MetricRetentionDays > BlazorTelemetryOptions.MAX_RETENTION_DAYS)
+            {
+                _startupOverrides.MetricRetentionDays = BlazorTelemetryOptions.MAX_RETENTION_DAYS;
+            }
+
+            if (Validate(_startupOverrides).Count > 0)
+            {
+                throw new InvalidDataException("The saved telemetry options are invalid.");
+            }
         }
 
         if (plaintextSecrets && _startupOverrides is not null)
@@ -61,8 +77,9 @@ public sealed class TelemetryOptionsOverrideStore
         }
 
         saved.Webhook.BearerToken = null;
-        saved.Smtp.Password = null;
+        saved.Brevo.ApiKey = null;
         saved.Ntfy.AccessToken = null;
+        saved.DailyDigestEmail ??= new DailyDigestEmailOptions();
         return saved;
     }
 
@@ -73,8 +90,8 @@ public sealed class TelemetryOptionsOverrideStore
             return;
         }
 
-        options.RawRetentionDays = saved.RawRetentionDays;
-        options.MetricRetentionDays = saved.MetricRetentionDays;
+        options.RawRetentionDays = Math.Clamp(saved.RawRetentionDays, 1, BlazorTelemetryOptions.MAX_RETENTION_DAYS);
+        options.MetricRetentionDays = Math.Clamp(saved.MetricRetentionDays, 1, BlazorTelemetryOptions.MAX_RETENTION_DAYS);
         options.MaximumDatabaseBytes = saved.MaximumDatabaseBytes;
         options.QueueCapacity = saved.QueueCapacity;
         options.IngestionAcknowledgementTimeoutSeconds = saved.IngestionAcknowledgementTimeoutSeconds;
@@ -92,15 +109,12 @@ public sealed class TelemetryOptionsOverrideStore
             Url = saved.Webhook.Url,
             BearerToken = saved.Webhook.BearerToken ?? options.Webhook.BearerToken
         };
-        options.Smtp = new SmtpOptions
+        options.Brevo = new BrevoOptions
         {
-            Host = saved.Smtp.Host,
-            Port = saved.Smtp.Port,
-            UseTls = saved.Smtp.UseTls,
-            UserName = saved.Smtp.UserName,
-            Password = saved.Smtp.Password ?? options.Smtp.Password,
-            From = saved.Smtp.From,
-            Recipients = [.. saved.Smtp.Recipients]
+            ApiKey = saved.Brevo.ApiKey ?? options.Brevo.ApiKey,
+            From = saved.Brevo.From,
+            FromName = saved.Brevo.FromName,
+            Recipients = [.. saved.Brevo.Recipients]
         };
         options.Ntfy = new NtfyOptions
         {
@@ -108,19 +122,29 @@ public sealed class TelemetryOptionsOverrideStore
             Topic = saved.Ntfy.Topic,
             AccessToken = saved.Ntfy.AccessToken ?? options.Ntfy.AccessToken
         };
+        var savedDigest = saved.DailyDigestEmail ?? new DailyDigestEmailOptions();
+        options.DailyDigestEmail = new DailyDigestEmailOptions
+        {
+            Enabled = savedDigest.Enabled,
+            SendTime = string.IsNullOrWhiteSpace(savedDigest.SendTime) ? "08:00" : savedDigest.SendTime.Trim(),
+            RecipientEmail = string.IsNullOrWhiteSpace(savedDigest.RecipientEmail) ? null : savedDigest.RecipientEmail.Trim(),
+            SlowThresholdMs = double.IsFinite(savedDigest.SlowThresholdMs) && savedDigest.SlowThresholdMs >= 0
+                ? savedDigest.SlowThresholdMs
+                : 10000
+        };
     }
 
     public async Task Save(
         TelemetryOptionsOverrides values,
         string? webhookToken,
         bool clearWebhookToken,
-        string? smtpPassword,
-        bool clearSmtpPassword,
+        string? brevoApiKey,
+        bool clearBrevoApiKey,
         string? ntfyToken,
         bool clearNtfyToken,
         CancellationToken cancellationToken)
     {
-        var errors = Validate(values);
+        var errors = Validate(values, brevoApiKey, clearBrevoApiKey);
         if (errors.Count > 0)
         {
             throw new ArgumentException(string.Join(" ", errors), nameof(values));
@@ -130,8 +154,22 @@ public sealed class TelemetryOptionsOverrideStore
         var persisted = JsonSerializer.Deserialize<TelemetryOptionsOverrides>(
             JsonSerializer.Serialize(values, JSON_OPTIONS), JSON_OPTIONS)!;
         persisted.Webhook.BearerToken = SecretValue(webhookToken, clearWebhookToken, previous?.Webhook.BearerToken);
-        persisted.Smtp.Password = SecretValue(smtpPassword, clearSmtpPassword, previous?.Smtp.Password);
+        persisted.Brevo.From = string.IsNullOrWhiteSpace(persisted.Brevo.From) ? null : persisted.Brevo.From.Trim();
+        persisted.Brevo.FromName = persisted.Brevo.FromName.Trim();
+        persisted.Brevo.Recipients = persisted.Brevo.Recipients
+            .Where(recipient => !string.IsNullOrWhiteSpace(recipient))
+            .Select(recipient => recipient.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        persisted.Brevo.ApiKey = SecretValue(brevoApiKey, clearBrevoApiKey, previous?.Brevo.ApiKey);
         persisted.Ntfy.AccessToken = SecretValue(ntfyToken, clearNtfyToken, previous?.Ntfy.AccessToken);
+        persisted.DailyDigestEmail ??= new DailyDigestEmailOptions();
+        persisted.DailyDigestEmail.SendTime = string.IsNullOrWhiteSpace(persisted.DailyDigestEmail.SendTime)
+            ? "08:00"
+            : persisted.DailyDigestEmail.SendTime.Trim();
+        persisted.DailyDigestEmail.RecipientEmail = string.IsNullOrWhiteSpace(persisted.DailyDigestEmail.RecipientEmail)
+            ? null
+            : persisted.DailyDigestEmail.RecipientEmail.Trim();
 
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temporaryPath = $"{_path}.{Guid.NewGuid():N}.tmp";
@@ -162,12 +200,16 @@ public sealed class TelemetryOptionsOverrideStore
         }
     }
 
-    public static IReadOnlyList<string> Validate(TelemetryOptionsOverrides values)
+    public static IReadOnlyList<string> Validate(
+        TelemetryOptionsOverrides values,
+        string? brevoApiKey = null,
+        bool clearBrevoApiKey = false)
     {
         var errors = new List<string>();
-        if (values.RawRetentionDays <= 0 || values.MetricRetentionDays <= 0)
+        if (values.RawRetentionDays is <= 0 or > BlazorTelemetryOptions.MAX_RETENTION_DAYS
+            || values.MetricRetentionDays is <= 0 or > BlazorTelemetryOptions.MAX_RETENTION_DAYS)
         {
-            errors.Add("Retention periods must be greater than zero.");
+            errors.Add($"Retention periods must be between 1 and {BlazorTelemetryOptions.MAX_RETENTION_DAYS} days.");
         }
         if (values.MaximumDatabaseBytes <= 0 || values.MaximumRequestBytes <= 0)
         {
@@ -180,15 +222,25 @@ public sealed class TelemetryOptionsOverrideStore
         {
             errors.Add("Capacities, row limits, and intervals must be greater than zero.");
         }
-        if (values.Webhook is null || values.Smtp is null || values.Ntfy is null ||
-            values.SensitiveAttributePatterns is null || values.Smtp?.Recipients is null)
+        if (values.Webhook is null || values.Brevo is null || values.Ntfy is null ||
+            values.SensitiveAttributePatterns is null || values.Brevo.Recipients is null)
         {
             errors.Add("The saved option groups are incomplete.");
             return errors;
         }
-        if (values.Smtp.Port is < 1 or > 65535)
+        ValidatePlainText(values.Brevo.FromName, "Brevo sender name", 100, required: true, errors);
+        if (!string.IsNullOrWhiteSpace(values.Brevo.From))
         {
-            errors.Add("SMTP port must be between 1 and 65535.");
+            ValidateEmailAddress(values.Brevo.From, "Brevo sender address", errors);
+        }
+        foreach (var recipient in values.Brevo.Recipients)
+        {
+            ValidateEmailAddress(recipient, "Brevo recipient address", errors);
+        }
+        if (!clearBrevoApiKey && !string.IsNullOrWhiteSpace(brevoApiKey) &&
+            (brevoApiKey.Length > 512 || brevoApiKey.Any(ch => ch is < '!' or > '~')))
+        {
+            errors.Add("Brevo API key must be at most 512 printable ASCII characters without spaces or control characters.");
         }
         if (!string.IsNullOrWhiteSpace(values.Webhook.Url) && !IsHttpUrl(values.Webhook.Url))
         {
@@ -197,6 +249,26 @@ public sealed class TelemetryOptionsOverrideStore
         if (!IsHttpUrl(values.Ntfy.ServerUrl))
         {
             errors.Add("ntfy server URL must start with http:// or https://.");
+        }
+        if (values.DailyDigestEmail is { } digest)
+        {
+            var sendTime = digest.SendTime?.Trim() ?? string.Empty;
+            if (!TimeOnly.TryParseExact(sendTime, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            {
+                errors.Add("Daily digest send time must use HH:mm format (e.g. 08:00).");
+            }
+            if (!double.IsFinite(digest.SlowThresholdMs) || digest.SlowThresholdMs < 0)
+            {
+                errors.Add("Daily digest slowness threshold must be zero or greater.");
+            }
+            if (!string.IsNullOrWhiteSpace(digest.RecipientEmail))
+            {
+                ValidateEmailAddress(digest.RecipientEmail, "Daily digest recipient email", errors);
+            }
+            else if (digest.Enabled)
+            {
+                errors.Add("A recipient email address is required when the daily digest email is enabled.");
+            }
         }
         return errors;
     }
@@ -215,10 +287,10 @@ public sealed class TelemetryOptionsOverrideStore
         }
         var saved = JsonSerializer.Deserialize<TelemetryOptionsOverrides>(File.ReadAllText(_path), JSON_OPTIONS)
             ?? throw new InvalidDataException("The saved telemetry options file is empty.");
-        if (saved.Webhook is not null && saved.Smtp is not null && saved.Ntfy is not null)
+        if (saved.Webhook is not null && saved.Brevo is not null && saved.Ntfy is not null)
         {
             saved.Webhook.BearerToken = UnprotectSecret(saved.Webhook.BearerToken, ref plaintextSecrets);
-            saved.Smtp.Password = UnprotectSecret(saved.Smtp.Password, ref plaintextSecrets);
+            saved.Brevo.ApiKey = UnprotectSecret(saved.Brevo.ApiKey, ref plaintextSecrets);
             saved.Ntfy.AccessToken = UnprotectSecret(saved.Ntfy.AccessToken, ref plaintextSecrets);
         }
 
@@ -245,7 +317,7 @@ public sealed class TelemetryOptionsOverrideStore
     {
         var persisted = JsonSerializer.Deserialize<TelemetryOptionsOverrides>(JsonSerializer.Serialize(values, JSON_OPTIONS), JSON_OPTIONS)!;
         persisted.Webhook.BearerToken = ProtectSecret(persisted.Webhook.BearerToken);
-        persisted.Smtp.Password = ProtectSecret(persisted.Smtp.Password);
+        persisted.Brevo.ApiKey = ProtectSecret(persisted.Brevo.ApiKey);
         persisted.Ntfy.AccessToken = ProtectSecret(persisted.Ntfy.AccessToken);
         return JsonSerializer.Serialize(persisted, JSON_OPTIONS);
     }
@@ -279,5 +351,64 @@ public sealed class TelemetryOptionsOverrideStore
     {
         return Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
             (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+    }
+
+    private static bool ValidatePlainText(string? value, string label, int maximumLength, bool required, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (required)
+            {
+                errors.Add($"{label} is required.");
+                return false;
+            }
+            return true;
+        }
+
+        if (value.Length > maximumLength || value.Any(char.IsControl))
+        {
+            errors.Add($"{label} must be at most {maximumLength} characters without control characters.");
+            return false;
+        }
+
+        var decoded = value;
+        for (var index = 0; index < 3; index++)
+        {
+            try
+            {
+                decoded = WebUtility.HtmlDecode(Uri.UnescapeDataString(decoded));
+            }
+            catch (UriFormatException)
+            {
+                errors.Add($"{label} contains invalid encoding.");
+                return false;
+            }
+        }
+
+        if (decoded.Contains('<') ||
+            decoded.Contains('>') ||
+            decoded.Any(char.IsControl) ||
+            decoded.Contains("javascript:", StringComparison.OrdinalIgnoreCase) ||
+            decoded.Contains("data:text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            errors.Add($"{label} must be plain text without HTML markup or active content.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void ValidateEmailAddress(string? value, string label, List<string> errors)
+    {
+        if (!ValidatePlainText(value, label, 254, required: true, errors))
+        {
+            return;
+        }
+
+        var trimmed = value!.Trim();
+        if (!MailAddress.TryCreate(trimmed, out var address) || address.Address != trimmed)
+        {
+            errors.Add($"{label} is not a valid email address.");
+        }
     }
 }

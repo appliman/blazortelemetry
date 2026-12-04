@@ -19,8 +19,9 @@ public sealed class TelemetryOptionsOverrides
     public bool RequireIngestionKey { get; set; }
     public string[] SensitiveAttributePatterns { get; set; } = [];
     public WebhookOptions Webhook { get; set; } = new();
-    public SmtpOptions Smtp { get; set; } = new();
+    public BrevoOptions Brevo { get; set; } = new();
     public NtfyOptions Ntfy { get; set; } = new();
+    public DailyDigestEmailOptions DailyDigestEmail { get; set; } = new();
 
     public static TelemetryOptionsOverrides From(BlazorTelemetryOptions options)
     {
@@ -41,16 +42,20 @@ public sealed class TelemetryOptionsOverrides
             RequireIngestionKey = options.RequireIngestionKey,
             SensitiveAttributePatterns = [.. options.SensitiveAttributePatterns],
             Webhook = new WebhookOptions { Url = options.Webhook.Url },
-            Smtp = new SmtpOptions
+            Brevo = new BrevoOptions
             {
-                Host = options.Smtp.Host,
-                Port = options.Smtp.Port,
-                UseTls = options.Smtp.UseTls,
-                UserName = options.Smtp.UserName,
-                From = options.Smtp.From,
-                Recipients = [.. options.Smtp.Recipients]
+                From = options.Brevo.From,
+                FromName = options.Brevo.FromName,
+                Recipients = [.. options.Brevo.Recipients]
             },
-            Ntfy = new NtfyOptions { ServerUrl = options.Ntfy.ServerUrl, Topic = options.Ntfy.Topic }
+            Ntfy = new NtfyOptions { ServerUrl = options.Ntfy.ServerUrl, Topic = options.Ntfy.Topic },
+            DailyDigestEmail = new DailyDigestEmailOptions
+            {
+                Enabled = options.DailyDigestEmail.Enabled,
+                SendTime = options.DailyDigestEmail.SendTime,
+                RecipientEmail = options.DailyDigestEmail.RecipientEmail,
+                SlowThresholdMs = options.DailyDigestEmail.SlowThresholdMs
+            }
         };
     }
 }

@@ -17,7 +17,7 @@
 
     protected override void OnInitialized()
     {
-        _activeView = InitialView is "requests" or "logs" or "traces" or "metrics" or "alerts" ? InitialView : "dashboards";
+        _activeView = InitialView is "daily-digest" or "requests" or "logs" or "traces" or "metrics" or "alerts" ? InitialView : "dashboards";
     }
 
     private readonly CancellationTokenSource _lifetime = new();
@@ -73,6 +73,9 @@
     private IReadOnlyList<TelemetryItem> _dashboardMetrics = [];
     private DashboardBreakdown _dashboardBreakdown = DashboardBreakdown.Empty;
     private BlazorDashboardMetrics _blazorDashboard = BlazorDashboardMetrics.Empty;
+    private DateOnly _digestDate = DateOnly.FromDateTime(DateTime.Now);
+    private double _digestSlowThresholdMs = 10000;
+    private DailyDigestReport? _dailyDigest;
     private int _disposed;
 
     private async Task RefreshLoop(CancellationToken cancellationToken)
@@ -131,17 +134,28 @@
                 return;
             }
             _error = null;
-            if (!_timeRange.TryResolve(DateTimeOffset.UtcNow, out var fromUtc, out var toUtc))
-            {
-                _error = "The time range is invalid. Select a valid time range.";
-                return;
-            }
+            DateTimeOffset fromUtc;
+            DateTimeOffset toUtc;
             var _selectedService = _service;
             var _view = _activeView;
-            if (_view != "dashboards")
+            if (_view == "daily-digest")
             {
+                (fromUtc, toUtc) = ResolveDigestDayRange(_digestDate);
                 _fromUtc = fromUtc;
                 _toUtc = toUtc;
+            }
+            else
+            {
+                if (!_timeRange.TryResolve(DateTimeOffset.UtcNow, out fromUtc, out toUtc))
+                {
+                    _error = "The time range is invalid. Select a valid time range.";
+                    return;
+                }
+                if (_view != "dashboards")
+                {
+                    _fromUtc = fromUtc;
+                    _toUtc = toUtc;
+                }
             }
             var _querySearch = _view == "metrics" ? _metricSearch : _search;
             var _queryTrace = _selectedTraceId;
@@ -200,6 +214,13 @@
             {
                 await LoadPanel(() => Repository.GetAlertRules(_lifetime.Token), _result => _rules = _result);
                 await LoadPanel(() => Repository.GetIncidents(true, _lifetime.Token), _result => _incidents = _result);
+            }
+            else if (_view == "daily-digest")
+            {
+                var slowThresholdMs = _digestSlowThresholdMs;
+                await LoadPanel(
+                    () => Repository.GetDailyDigest(fromUtc, toUtc, slowThresholdMs, _selectedService, HostEnvironment.ApplicationName, _lifetime.Token, includeDetails: true),
+                    _result => _dailyDigest = _result);
             }
             else if (_view == "dashboards")
             {
@@ -296,6 +317,7 @@
         _dashboardMetrics = [];
         _dashboardBreakdown = DashboardBreakdown.Empty;
         _blazorDashboard = BlazorDashboardMetrics.Empty;
+        _dailyDigest = null;
         _selectedTraceId = null;
         _selectedLog = null;
         _selectedSpan = null;
@@ -346,6 +368,48 @@
             _rules = [];
             _incidents = [];
         }
+
+        if (view != "daily-digest")
+        {
+            _dailyDigest = null;
+        }
+    }
+
+    private static (DateTimeOffset FromUtc, DateTimeOffset ToUtc) ResolveDigestDayRange(DateOnly date)
+    {
+        var localStart = date.ToDateTime(TimeOnly.MinValue);
+        var localNextStart = date.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var fromUtc = new DateTimeOffset(localStart, TimeZoneInfo.Local.GetUtcOffset(localStart)).ToUniversalTime();
+        var toUtc = new DateTimeOffset(localNextStart, TimeZoneInfo.Local.GetUtcOffset(localNextStart)).AddTicks(-1).ToUniversalTime();
+        return (fromUtc, toUtc);
+    }
+
+    private bool IsDigestToday() => _digestDate >= DateOnly.FromDateTime(DateTime.Now);
+
+    private string FormatDigestDate()
+    {
+        var formatted = _digestDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var result = _digestDate == DateOnly.FromDateTime(DateTime.Now)
+            ? $"Today ({formatted})"
+            : formatted;
+        return result;
+    }
+
+    private async Task PreviousDigestDay()
+    {
+        _digestDate = _digestDate.AddDays(-1);
+        await ChangeFilters();
+    }
+
+    private async Task NextDigestDay()
+    {
+        if (IsDigestToday())
+        {
+            return;
+        }
+
+        _digestDate = _digestDate.AddDays(1);
+        await ChangeFilters();
     }
 
     private void OpenLog(TelemetryItem item)
@@ -867,8 +931,8 @@
         "5xx" => (500, 599, true),
         _ => (null, null, null)
     };
-    private string ViewTitle() => _activeView switch { "requests" => "Requests", "logs" => "Structured logs", "traces" => "Distributed traces", "metrics" => "Metrics", "dashboards" => "Dashboard", "alerts" => "Alert center", _ => "Dashboard" };
-    private string ViewSubtitle() => _activeView switch { "requests" => "Live HTTP requests and recent route activity · selected period", "logs" => "Messages, attributes, and correlation context", "traces" => "From entry point to dependencies, span by span", "metrics" => "Instruments, dimensions, and trends over time", "dashboards" => "Operational views shared by the team", "alerts" => "Rules, incidents, and notifications", _ => "Operational views shared by the team" };
+    private string ViewTitle() => _activeView switch { "daily-digest" => "Daily Digest", "requests" => "Requests", "logs" => "Structured logs", "traces" => "Distributed traces", "metrics" => "Metrics", "dashboards" => "Dashboard", "alerts" => "Alert center", _ => "Dashboard" };
+    private string ViewSubtitle() => _activeView switch { "daily-digest" => "Grouped errors and detected slowdowns by application", "requests" => "Live HTTP requests and recent route activity · selected period", "logs" => "Messages, attributes, and correlation context", "traces" => "From entry point to dependencies, span by span", "metrics" => "Instruments, dimensions, and trends over time", "dashboards" => "Operational views shared by the team", "alerts" => "Rules, incidents, and notifications", _ => "Operational views shared by the team" };
 
     private static string RequestAttribute(string json, string key)
     {
@@ -955,9 +1019,30 @@
                 <span class="bt-toolbar-health"><i></i> Collector active <small>OTLP · HTTP/protobuf</small></span>
             </div>
             <div class="bt-toolbar-actions">
-                @if (_activeView is not ("dashboards" or "metrics"))
+                @if (_activeView is not ("dashboards" or "metrics" or "daily-digest"))
                 {
                     <label class="bt-search"><span class="visually-hidden">Search</span><input @bind="_search" @bind:event="oninput" @onchange="Refresh" placeholder="Search telemetry" /></label>
+                }
+                @if (_activeView == "daily-digest")
+                {
+                    <div class="bt-day-stepper" role="group" aria-label="Select day">
+                        <button type="button" class="bt-day-btn" aria-label="Previous day" @onclick="PreviousDigestDay">&lt;</button>
+                        <span class="bt-day-label mono">@FormatDigestDate()</span>
+                        <button type="button" class="bt-day-btn" aria-label="Next day" disabled="@IsDigestToday()" @onclick="NextDigestDay">&gt;</button>
+                    </div>
+                    <label class="bt-level-filter">
+                        <span>Slow</span>
+                        <select @bind="_digestSlowThresholdMs" @bind:after="ChangeFilters" aria-label="Slowness threshold">
+                            <option value="500">&gt;= 500 ms</option>
+                            <option value="1000">&gt;= 1,000 ms</option>
+                            <option value="2000">&gt;= 2,000 ms</option>
+                            <option value="3000">&gt;= 3,000 ms</option>
+                            <option value="5000">&gt;= 5,000 ms</option>
+                            <option value="10000">&gt;= 10,000 ms</option>
+                            <option value="15000">&gt;= 15,000 ms</option>
+                            <option value="30000">&gt;= 30,000 ms</option>
+                        </select>
+                    </label>
                 }
                 <select @bind="_service" @bind:after="ChangeFilters" aria-label="Filter by application">
                     <option value="">All applications</option>
@@ -970,7 +1055,10 @@
                         <option value="@service">@service</option>
                     }
                 </select>
-                <TelemetryTimeRangePicker ValueChanged="ChangeTimeRange" />
+                @if (_activeView != "daily-digest")
+                {
+                    <TelemetryTimeRangePicker ValueChanged="ChangeTimeRange" />
+                }
                 @if (_activeView == "logs")
                 {
                     <label class="bt-level-filter">
@@ -1235,6 +1323,10 @@
                     </AuthorizeView>
                 </section>
             </div>
+        }
+        else if (_activeView == "daily-digest")
+        {
+            <DailyDigestView Report="_dailyDigest" OnSelectTrace="SelectTrace" />
         }
         else if (_activeView == "dashboards")
         {

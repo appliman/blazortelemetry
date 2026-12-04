@@ -18,7 +18,9 @@ internal sealed class TelemetryRetentionService(
                 using var scope = scopeFactory.CreateScope();
                 var repository = scope.ServiceProvider.GetRequiredService<IMediator>();
                 var now = DateTimeOffset.UtcNow;
-                var purged = await repository.Purge(now.AddDays(-options.RawRetentionDays), now.AddDays(-options.MetricRetentionDays), options.MaximumDatabaseBytes, stoppingToken);
+                var rawDays = Math.Clamp(options.RawRetentionDays, 1, BlazorTelemetryOptions.MAX_RETENTION_DAYS);
+                var metricDays = Math.Clamp(options.MetricRetentionDays, 1, BlazorTelemetryOptions.MAX_RETENTION_DAYS);
+                var purged = await repository.Purge(now.AddDays(-rawDays), now.AddDays(-metricDays), options.MaximumDatabaseBytes, stoppingToken);
                 counters.AddPurged(purged);
             }
             catch (Exception exception)

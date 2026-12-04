@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using BlazorTelemetry.Core;
 using ModelContextProtocol.Server;
 
@@ -21,6 +22,47 @@ public sealed class TelemetryMcpTools(IMediator repository)
     {
         var range = ResolveRange(fromUtc, toUtc);
         return repository.GetSummary(range.From, cancellationToken, range.To, serviceName);
+    }
+
+    [McpServerTool(Name = "telemetry_daily_digest", ReadOnly = true, UseStructuredContent = true)]
+    [Description("Return a detailed daily digest grouping errors (logs severity >= 17, HTTP 5xx, error spans) and slowdowns (>= slowThresholdMs, default 10000 ms) application by application, including exception types, messages, stack traces, routes, and sample trace IDs for issue triage.")]
+    public Task<DailyDigestReport> GetDailyDigest(
+        string? date = null,
+        string? serviceName = null,
+        double slowThresholdMs = 10000,
+        int maxGroupsPerApplication = 50,
+        CancellationToken cancellationToken = default)
+    {
+        if (!double.IsFinite(slowThresholdMs) || slowThresholdMs < 0)
+        {
+            throw new ArgumentException("slowThresholdMs must be a non-negative finite number.", nameof(slowThresholdMs));
+        }
+
+        DateOnly targetDate;
+        if (string.IsNullOrWhiteSpace(date))
+        {
+            targetDate = DateOnly.FromDateTime(DateTime.Now);
+        }
+        else if (!DateOnly.TryParseExact(date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out targetDate))
+        {
+            throw new ArgumentException("date must be formatted as yyyy-MM-dd.", nameof(date));
+        }
+
+        var localStart = targetDate.ToDateTime(TimeOnly.MinValue);
+        var localNextStart = targetDate.AddDays(1).ToDateTime(TimeOnly.MinValue);
+        var fromUtc = new DateTimeOffset(localStart, TimeZoneInfo.Local.GetUtcOffset(localStart)).ToUniversalTime();
+        var toUtc = new DateTimeOffset(localNextStart, TimeZoneInfo.Local.GetUtcOffset(localNextStart)).AddTicks(-1).ToUniversalTime();
+
+        var clampedMax = Math.Clamp(maxGroupsPerApplication, 1, 200);
+        return repository.GetDailyDigest(
+            fromUtc,
+            toUtc,
+            slowThresholdMs,
+            serviceName,
+            excludedServiceName: null,
+            cancellationToken,
+            includeDetails: true,
+            maxGroupsPerApplication: clampedMax);
     }
 
     [McpServerTool(Name = "telemetry_logs_query", ReadOnly = true, UseStructuredContent = true)]
