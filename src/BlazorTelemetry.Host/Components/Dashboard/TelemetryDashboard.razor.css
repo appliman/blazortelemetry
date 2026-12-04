@@ -35,6 +35,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .bt-live { height: 36px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--text); background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .bt-live span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .bt-live.paused span { background: var(--amber); }
+.bt-day-stepper { height: 36px; display: inline-flex; align-items: center; background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.bt-day-btn { width: 32px; height: 100%; display: grid; place-items: center; padding: 0; color: var(--text); background: transparent; border: 0; cursor: pointer; }
+.bt-day-btn:hover:not(:disabled) { background: var(--surface-2); }
+.bt-day-btn:disabled { color: var(--muted); opacity: .45; cursor: not-allowed; }
+.bt-day-label { padding: 0 10px; font-size: 12px; white-space: nowrap; }
 
 .bt-section-heading { display: flex; align-items: start; justify-content: space-between; gap: 20px; margin-bottom: 24px; }
 .bt-section-heading h2 { margin: 0; font-size: 16px; font-weight: 630; letter-spacing: -.015em; }

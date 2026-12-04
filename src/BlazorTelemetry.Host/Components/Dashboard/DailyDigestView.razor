@@ -1,0 +1,280 @@
+@using System.Globalization
+
+@code {
+    [Parameter]
+    public DailyDigestReport? Report { get; set; }
+
+    [Parameter]
+    public EventCallback<string?> OnSelectTrace { get; set; }
+
+    private readonly HashSet<string> _collapsedApps = new(StringComparer.Ordinal);
+
+    private void ToggleApp(string serviceName)
+    {
+        if (!_collapsedApps.Add(serviceName))
+        {
+            _collapsedApps.Remove(serviceName);
+        }
+    }
+
+    private static string FormatDuration(double ms)
+    {
+        var result = ms >= 1000
+            ? $"{(ms / 1000d).ToString("0.0", CultureInfo.InvariantCulture)}s"
+            : $"{Math.Round(ms).ToString("N0", CultureInfo.InvariantCulture)} ms";
+        return result;
+    }
+
+    private static string FormatNumber(long value)
+    {
+        var result = value.ToString("N0", CultureInfo.InvariantCulture);
+        return result;
+    }
+
+    private static string FormatLatencyMs(double? ms)
+    {
+        var result = ms.HasValue
+            ? $"{Math.Round(ms.Value).ToString("N0", CultureInfo.InvariantCulture)} ms"
+            : "—";
+        return result;
+    }
+
+    private static string ShortTraceId(string? traceId)
+    {
+        if (string.IsNullOrWhiteSpace(traceId))
+        {
+            return string.Empty;
+        }
+
+        var result = traceId.Length <= 8 ? traceId : traceId[..8];
+        return result;
+    }
+
+    private static string SeverityCss(string severityLabel)
+    {
+        if (string.Equals(severityLabel, "CRITICAL", StringComparison.OrdinalIgnoreCase))
+        {
+            return "critical";
+        }
+
+        return "error";
+    }
+
+    private static string BarWidthPercent(double value, double max)
+    {
+        if (max <= 0 || !double.IsFinite(value))
+        {
+            return "0";
+        }
+
+        var pct = Math.Clamp(value / max * 100d, 6d, 100d);
+        var result = pct.ToString("0.#", CultureInfo.InvariantCulture);
+        return result;
+    }
+}
+
+@if (Report is { } digest)
+{
+    var globalMax = Math.Max(digest.PeakLatencyMs ?? 1d, digest.SlowThresholdMs);
+
+    <section class="bt-digest-page" aria-label="Daily Digest">
+        <div class="bt-digest-kpis">
+            <article class="bt-digest-kpi">
+                <span class="bt-digest-kpi-label">Affected Applications</span>
+                <strong class="bt-digest-kpi-value mono">@digest.AffectedApplications / @digest.TotalApplications</strong>
+                <small class="bt-digest-kpi-sub">@digest.HealthyApplications.Count healthy</small>
+            </article>
+            <article class="bt-digest-kpi">
+                <span class="bt-digest-kpi-label">Total Errors</span>
+                <strong class="bt-digest-kpi-value mono @(digest.TotalErrors > 0 ? "is-error" : "is-healthy")">@FormatNumber(digest.TotalErrors)</strong>
+                <small class="bt-digest-kpi-sub">@digest.TotalErrorGroups unique @(digest.TotalErrorGroups == 1 ? "group" : "groups")</small>
+            </article>
+            <article class="bt-digest-kpi">
+                <span class="bt-digest-kpi-label">Detected Slowdowns</span>
+                <strong class="bt-digest-kpi-value mono @(digest.TotalSlowdowns > 0 ? "is-slow" : "is-healthy")">@FormatNumber(digest.TotalSlowdowns)</strong>
+                <small class="bt-digest-kpi-sub">@digest.TotalSlowdownGroups slow @(digest.TotalSlowdownGroups == 1 ? "endpoint" : "endpoints") &gt;= @FormatLatencyMs(digest.SlowThresholdMs)</small>
+            </article>
+            <article class="bt-digest-kpi">
+                <span class="bt-digest-kpi-label">Peak Latency</span>
+                <strong class="bt-digest-kpi-value mono @(digest.PeakLatencyMs.HasValue ? "is-slow" : null)">@FormatLatencyMs(digest.PeakLatencyMs)</strong>
+                <small class="bt-digest-kpi-sub" title="@($"{digest.PeakLatencyService} · {digest.PeakLatencyOperation}")">
+                    @(digest.PeakLatencyService is not null ? $"{digest.PeakLatencyService} · {digest.PeakLatencyOperation}" : "No slowdowns recorded")
+                </small>
+            </article>
+        </div>
+
+        @if (digest.Applications.Count == 0)
+        {
+            <div class="bt-empty bt-digest-empty">
+                <strong>No errors or slowdowns detected</strong>
+                <p>
+                    @if (digest.TotalApplications == 0)
+                    {
+                        <span>No telemetry was received for @digest.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture).</span>
+                    }
+                    else
+                    {
+                        <span>All @digest.TotalApplications observed @(digest.TotalApplications == 1 ? "application" : "applications") ran with 0 errors and 0 slowdowns &gt;= @FormatLatencyMs(digest.SlowThresholdMs) on @digest.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture).</span>
+                    }
+                </p>
+            </div>
+        }
+        else
+        {
+            <div class="bt-digest-apps">
+                @foreach (var app in digest.Applications)
+                {
+                    var isCollapsed = _collapsedApps.Contains(app.ServiceName);
+                    var hasErrors = app.TotalErrors > 0;
+                    <article class="bt-digest-app" @key="app.ServiceName">
+                        <header class="bt-digest-app-header">
+                            <button type="button"
+                                    class="bt-digest-app-toggle"
+                                    aria-expanded="@(!isCollapsed)"
+                                    @onclick="() => ToggleApp(app.ServiceName)">
+                                <span class="bt-nav-icon" aria-hidden="true">@(isCollapsed ? "chevron_right" : "expand_more")</span>
+                                <span class="bt-digest-status-dot @(hasErrors ? "is-error" : "is-slow")" aria-hidden="true"></span>
+                                <strong class="bt-digest-app-name">@app.ServiceName</strong>
+                                @if (!string.IsNullOrWhiteSpace(app.Environment) || !string.IsNullOrWhiteSpace(app.ServiceVersion))
+                                {
+                                    var meta = string.Join(" · ", new[] { app.Environment, app.ServiceVersion is not null ? $"v{app.ServiceVersion}" : null }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                                    <span class="bt-digest-meta-pill">@meta</span>
+                                }
+                            </button>
+                            <div class="bt-digest-app-pills">
+                                <span class="bt-digest-pill @(app.TotalErrors > 0 ? "is-error" : "is-muted")">
+                                    @FormatNumber(app.TotalErrors) @(app.TotalErrors == 1 ? "error" : "errors") (@app.Errors.Count @(app.Errors.Count == 1 ? "group" : "groups"))
+                                </span>
+                                <span class="bt-digest-pill @(app.TotalSlowdowns > 0 ? "is-slow" : "is-muted")">
+                                    @FormatNumber(app.TotalSlowdowns) @(app.TotalSlowdowns == 1 ? "slowdown" : "slowdowns") (@app.Slowdowns.Count @(app.Slowdowns.Count == 1 ? "route" : "routes"))
+                                </span>
+                                @if (app.MaxDurationMs.HasValue)
+                                {
+                                    <span class="bt-digest-max mono">Max @FormatLatencyMs(app.MaxDurationMs)</span>
+                                }
+                            </div>
+                        </header>
+
+                        @if (!isCollapsed)
+                        {
+                            <div class="bt-digest-app-body">
+                                <section class="bt-digest-panel" aria-label="Grouped Errors for @app.ServiceName">
+                                    <h3>Grouped Errors</h3>
+                                    @if (app.Errors.Count == 0)
+                                    {
+                                        <p class="bt-digest-panel-empty">No errors recorded for this application.</p>
+                                    }
+                                    else
+                                    {
+                                        <ul class="bt-digest-list">
+                                            @foreach (var err in app.Errors)
+                                            {
+                                                <li class="bt-digest-row bt-digest-error-row">
+                                                    <div class="bt-digest-error-top">
+                                                        <div class="bt-digest-row-main">
+                                                            <span class="bt-severity @SeverityCss(err.SeverityLabel)">@err.SeverityLabel</span>
+                                                            <div class="bt-digest-row-text">
+                                                                <strong title="@err.Title">@err.Title</strong>
+                                                                @if (!string.IsNullOrWhiteSpace(err.Scope))
+                                                                {
+                                                                    <small title="@err.Scope">@err.Scope</small>
+                                                                }
+                                                            </div>
+                                                        </div>
+                                                        <div class="bt-digest-row-meta mono">
+                                                            <span class="bt-digest-count">×@FormatNumber(err.Count)</span>
+                                                            <time title="@err.LastSeenUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)">
+                                                                @err.LastSeenUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                                                            </time>
+                                                            @if (!string.IsNullOrWhiteSpace(err.SampleTraceId))
+                                                            {
+                                                                <button type="button" class="bt-link mono" @onclick="() => OnSelectTrace.InvokeAsync(err.SampleTraceId)">
+                                                                    @ShortTraceId(err.SampleTraceId)
+                                                                </button>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="bt-digest-no-trace">—</span>
+                                                            }
+                                                        </div>
+                                                    </div>
+                                                    @if (!string.IsNullOrWhiteSpace(err.StackTrace))
+                                                    {
+                                                        <pre class="bt-digest-stack mono">@err.StackTrace</pre>
+                                                    }
+                                                    else if (!string.IsNullOrWhiteSpace(err.ExceptionMessage) && !err.Title.Contains(err.ExceptionMessage, StringComparison.Ordinal))
+                                                    {
+                                                        <pre class="bt-digest-stack mono">@err.ExceptionMessage</pre>
+                                                    }
+                                                    else if (!string.IsNullOrWhiteSpace(err.SampleBody) && !string.Equals(err.SampleBody.Trim(), err.Title.Trim(), StringComparison.Ordinal))
+                                                    {
+                                                        <pre class="bt-digest-stack mono">@err.SampleBody</pre>
+                                                    }
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                </section>
+
+                                <section class="bt-digest-panel" aria-label="Detected Slowdowns for @app.ServiceName">
+                                    <h3>Detected Slowdowns</h3>
+                                    @if (app.Slowdowns.Count == 0)
+                                    {
+                                        <p class="bt-digest-panel-empty">No slowdowns &gt;= @FormatLatencyMs(digest.SlowThresholdMs).</p>
+                                    }
+                                    else
+                                    {
+                                        <ul class="bt-digest-list">
+                                            @foreach (var slow in app.Slowdowns)
+                                            {
+                                                var appOrGlobalMax = app.MaxDurationMs ?? globalMax;
+                                                <li class="bt-digest-row bt-digest-slow-row">
+                                                    <div class="bt-digest-row-main">
+                                                        <span class="bt-type">@slow.MethodOrKind</span>
+                                                        <div class="bt-digest-row-text">
+                                                            <strong title="@slow.Operation">@slow.Operation</strong>
+                                                            <div class="bt-digest-latency-line mono">
+                                                                <span>Avg @FormatDuration(slow.AverageDurationMs) · P95 @FormatDuration(slow.P95DurationMs) · Max @FormatDuration(slow.MaxDurationMs)</span>
+                                                            </div>
+                                                            <div class="bt-digest-bar" aria-hidden="true">
+                                                                <span style="width: @BarWidthPercent(slow.MaxDurationMs, appOrGlobalMax)%"></span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="bt-digest-row-meta mono">
+                                                        <span class="bt-digest-count">×@FormatNumber(slow.Count)</span>
+                                                        @if (!string.IsNullOrWhiteSpace(slow.SlowestTraceId))
+                                                        {
+                                                            <button type="button" class="bt-link mono" @onclick="() => OnSelectTrace.InvokeAsync(slow.SlowestTraceId)">
+                                                                @ShortTraceId(slow.SlowestTraceId)
+                                                            </button>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="bt-digest-no-trace">—</span>
+                                                        }
+                                                    </div>
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                </section>
+                            </div>
+                        }
+                    </article>
+                }
+            </div>
+        }
+
+        @if (digest.HealthyApplications.Count > 0)
+        {
+            <footer class="bt-digest-healthy" aria-label="Healthy applications">
+                <span class="bt-digest-status-dot is-healthy" aria-hidden="true"></span>
+                <span>
+                    <strong>Healthy applications (@digest.HealthyApplications.Count):</strong>
+                    @string.Join(", ", digest.HealthyApplications) — 0 errors, 0 slowdowns &gt;= @FormatLatencyMs(digest.SlowThresholdMs)
+                </span>
+            </footer>
+        }
+    </section>
+}

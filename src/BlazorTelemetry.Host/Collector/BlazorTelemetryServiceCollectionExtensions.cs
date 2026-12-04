@@ -2,6 +2,7 @@ using BlazorTelemetry.Core;
 using BlazorTelemetry.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ChannelMediator.InMemory;
 using FluentValidation;
@@ -19,7 +20,10 @@ public static class BlazorTelemetryServiceCollectionExtensions
     {
         services.AddOptions<BlazorTelemetryOptions>()
             .Bind(configuration.GetSection(BlazorTelemetryOptions.SECTION_NAME))
-            .Validate(options => options.RawRetentionDays > 0 && options.MetricRetentionDays > 0, "Retention values must be positive.")
+            .Validate(
+                options => options.RawRetentionDays is > 0 and <= BlazorTelemetryOptions.MAX_RETENTION_DAYS
+                    && options.MetricRetentionDays is > 0 and <= BlazorTelemetryOptions.MAX_RETENTION_DAYS,
+                "Retention values must be between 1 and 7 days.")
             .Validate(options => options.QueueCapacity > 0, "The ingestion queue capacity must be positive.")
             .Validate(options => options.IngestionAcknowledgementTimeoutSeconds > 0, "The ingestion acknowledgement timeout must be positive.")
             .Validate(options => options.MaximumDashboardMetricRows > 0, "The dashboard metric row limit must be positive.")
@@ -48,13 +52,22 @@ public static class BlazorTelemetryServiceCollectionExtensions
         services.AddSingleton<IngestionKeyAuthorizer>();
         services.AddSingleton<OtlpValueConverter>();
         services.AddSingleton<OtlpParser>();
+        services.TryAddSingleton(TimeProvider.System);
         services.AddHostedService<TelemetryRetentionService>();
         services.AddHostedService<AlertEvaluationService>();
         services.AddHostedService<NotificationDeliveryService>();
+        services.AddHostedService<DailyDigestEmailService>();
         services.AddHttpClient();
         var destinationPolicy = new NotificationDestinationPolicy(configuration.GetSection("NotificationSecurity:AllowedPrivateHosts").Get<string[]>() ?? []);
         services.AddHttpClient(nameof(NotificationDeliveryService), client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(destinationPolicy.CreateHandler);
+        services.AddHttpClient(BrevoEmail.HTTP_CLIENT_NAME, client =>
+        {
+            client.BaseAddress = new Uri("https://api.brevo.com/v3/");
+            client.Timeout = TimeSpan.FromSeconds(15);
+        })
+        .RedactLoggedHeaders(["api-key"])
+        .ConfigurePrimaryHttpMessageHandler(destinationPolicy.CreateHandler);
         return services;
     }
 
