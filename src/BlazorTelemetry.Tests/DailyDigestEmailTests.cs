@@ -237,6 +237,145 @@ public sealed class DailyDigestEmailTests : IAsyncLifetime
         Assert.Empty(handler.Requests);
     }
 
+    [Fact]
+    public async Task ScheduledWorkerSkipsWhenZeroErrorsEvenWithSlowdownsAndSuppressedCancellationTokenErrors()
+    {
+        var yesterdayNoonLocal = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+        var items = new List<TelemetryItem>
+        {
+            new()
+            {
+                Kind = TelemetryKind.Request,
+                ServiceName = "Catalog.Api",
+                TimestampUtc = yesterdayNoonLocal,
+                ObservedUtc = yesterdayNoonLocal,
+                Name = "GET /api/slow",
+                HttpMethod = "GET",
+                Route = "/api/slow",
+                StatusCode = 200,
+                DurationMs = 12000
+            }
+        };
+        for (var i = 0; i < 5; i++)
+        {
+            items.Add(new TelemetryItem
+            {
+                Kind = TelemetryKind.Log,
+                ServiceName = "Catalog.Api",
+                TimestampUtc = yesterdayNoonLocal.AddMinutes(i),
+                ObservedUtc = yesterdayNoonLocal.AddMinutes(i),
+                Name = "Aborted",
+                SeverityNumber = 17,
+                Body = "CancellationToken cancelled"
+            });
+        }
+
+        await _mediator.Store(items, CancellationToken.None);
+
+        var options = new BlazorTelemetryOptions
+        {
+            ConnectionString = _connectionString,
+            Brevo = new BrevoOptions
+            {
+                ApiKey = "xkeysib-test-key",
+                From = "alerts@appliman.test",
+                FromName = "BlazorTelemetry"
+            },
+            DailyDigestEmail = new DailyDigestEmailOptions
+            {
+                Enabled = true,
+                SendTime = "08:00",
+                RecipientEmail = "ops@appliman.test",
+                SlowThresholdMs = 10000,
+                CancellationTokenErrorThreshold = 20
+            }
+        };
+
+        var fakeTime = new MutableTimeProvider(new DateTimeOffset(2026, 12, 4, 8, 5, 0, TimeSpan.Zero));
+        var handler = new RecordingHttpHandler();
+        var httpClientFactory = new StubHttpClientFactory(handler);
+        var hostEnv = new StubHostEnvironment("BlazorTelemetry.Host");
+
+        var service = new DailyDigestEmailService(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            httpClientFactory,
+            options,
+            fakeTime,
+            hostEnv,
+            NullLogger<DailyDigestEmailService>.Instance);
+
+        Assert.False(await service.TrySendIfDue(CancellationToken.None));
+        Assert.Empty(handler.Requests);
+
+        // State file should be persisted so subsequent ticks / restarts on the same day do not send either.
+        var restartedService = new DailyDigestEmailService(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            httpClientFactory,
+            options,
+            fakeTime,
+            hostEnv,
+            NullLogger<DailyDigestEmailService>.Instance);
+        Assert.False(await restartedService.TrySendIfDue(CancellationToken.None));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ScheduledWorkerSendsWhenCancellationTokenErrorsReachConfiguredThreshold()
+    {
+        var yesterdayNoonLocal = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+        var items = new List<TelemetryItem>();
+        for (var i = 0; i < 3; i++)
+        {
+            items.Add(new TelemetryItem
+            {
+                Kind = TelemetryKind.Log,
+                ServiceName = "Checkout.Api",
+                TimestampUtc = yesterdayNoonLocal.AddMinutes(i),
+                ObservedUtc = yesterdayNoonLocal.AddMinutes(i),
+                Name = "RequestAborted",
+                SeverityNumber = 17,
+                Body = "CancellationToken cancelled"
+            });
+        }
+
+        await _mediator.Store(items, CancellationToken.None);
+
+        var options = new BlazorTelemetryOptions
+        {
+            ConnectionString = _connectionString,
+            Brevo = new BrevoOptions
+            {
+                ApiKey = "xkeysib-test-key",
+                From = "alerts@appliman.test",
+                FromName = "BlazorTelemetry"
+            },
+            DailyDigestEmail = new DailyDigestEmailOptions
+            {
+                Enabled = true,
+                SendTime = "08:00",
+                RecipientEmail = "ops@appliman.test",
+                SlowThresholdMs = 10000,
+                CancellationTokenErrorThreshold = 3
+            }
+        };
+
+        var fakeTime = new MutableTimeProvider(new DateTimeOffset(2026, 12, 4, 8, 5, 0, TimeSpan.Zero));
+        var handler = new RecordingHttpHandler();
+        var service = new DailyDigestEmailService(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            new StubHttpClientFactory(handler),
+            options,
+            fakeTime,
+            new StubHostEnvironment("BlazorTelemetry.Host"),
+            NullLogger<DailyDigestEmailService>.Instance);
+
+        Assert.True(await service.TrySendIfDue(CancellationToken.None));
+        var sentRequest = Assert.Single(handler.Requests);
+        using var payload = JsonDocument.Parse(sentRequest.Body);
+        Assert.Contains("CancellationToken errors", payload.RootElement.GetProperty("textContent").GetString());
+        Assert.Contains("CancellationToken errors", payload.RootElement.GetProperty("htmlContent").GetString());
+    }
+
     private sealed class MutableTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
         private DateTimeOffset _utcNow = utcNow;

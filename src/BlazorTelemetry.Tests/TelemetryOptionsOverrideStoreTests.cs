@@ -243,6 +243,7 @@ public sealed class TelemetryOptionsOverrideStoreTests
             values.DailyDigestEmail.SendTime = "07:30";
             values.DailyDigestEmail.RecipientEmail = "ops@example.test";
             values.DailyDigestEmail.SlowThresholdMs = 5000;
+            values.DailyDigestEmail.CancellationTokenErrorThreshold = 35;
 
             await store.Save(values, null, false, null, false, null, false, CancellationToken.None);
 
@@ -252,11 +253,16 @@ public sealed class TelemetryOptionsOverrideStoreTests
             Assert.Equal("07:30", options.DailyDigestEmail.SendTime);
             Assert.Equal("ops@example.test", options.DailyDigestEmail.RecipientEmail);
             Assert.Equal(5000, options.DailyDigestEmail.SlowThresholdMs);
+            Assert.Equal(35, options.DailyDigestEmail.CancellationTokenErrorThreshold);
 
             values.DailyDigestEmail.SendTime = "25:99";
             Assert.NotEmpty(TelemetryOptionsOverrideStore.Validate(values));
 
             values.DailyDigestEmail.SendTime = "08:00";
+            values.DailyDigestEmail.CancellationTokenErrorThreshold = -1;
+            Assert.NotEmpty(TelemetryOptionsOverrideStore.Validate(values));
+
+            values.DailyDigestEmail.CancellationTokenErrorThreshold = 20;
             values.DailyDigestEmail.RecipientEmail = null;
             Assert.NotEmpty(TelemetryOptionsOverrideStore.Validate(values));
         }

@@ -54,7 +54,8 @@ public sealed class TelemetryOptionsOverrides
                 Enabled = options.DailyDigestEmail.Enabled,
                 SendTime = options.DailyDigestEmail.SendTime,
                 RecipientEmail = options.DailyDigestEmail.RecipientEmail,
-                SlowThresholdMs = options.DailyDigestEmail.SlowThresholdMs
+                SlowThresholdMs = options.DailyDigestEmail.SlowThresholdMs,
+                CancellationTokenErrorThreshold = options.DailyDigestEmail.CancellationTokenErrorThreshold
             }
         };
     }

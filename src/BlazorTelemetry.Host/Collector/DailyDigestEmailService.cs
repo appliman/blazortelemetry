@@ -76,7 +76,15 @@ internal sealed class DailyDigestEmailService(
                 serviceName: null,
                 excludedServiceName: hostEnvironment.ApplicationName,
                 cancellationToken,
-                includeDetails: true);
+                includeDetails: true,
+                cancellationTokenErrorThreshold: digestOptions.CancellationTokenErrorThreshold);
+
+            if (report.TotalErrors == 0)
+            {
+                PersistLastSentDate(yesterday);
+                logger.LogInformation("Daily digest email for {ReportDate} skipped because no errors were recorded.", yesterday);
+                return false;
+            }
 
             var (subject, textBody, htmlBody) = DailyDigestEmailFormatter.Format(report);
             var recipient = digestOptions.RecipientEmail.Trim();

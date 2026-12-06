@@ -130,7 +130,10 @@ public sealed class TelemetryOptionsOverrideStore
             RecipientEmail = string.IsNullOrWhiteSpace(savedDigest.RecipientEmail) ? null : savedDigest.RecipientEmail.Trim(),
             SlowThresholdMs = double.IsFinite(savedDigest.SlowThresholdMs) && savedDigest.SlowThresholdMs >= 0
                 ? savedDigest.SlowThresholdMs
-                : 10000
+                : 10000,
+            CancellationTokenErrorThreshold = savedDigest.CancellationTokenErrorThreshold >= 0
+                ? savedDigest.CancellationTokenErrorThreshold
+                : DailyDigestEmailOptions.DEFAULT_CANCELLATION_TOKEN_ERROR_THRESHOLD
         };
     }
 
@@ -260,6 +263,10 @@ public sealed class TelemetryOptionsOverrideStore
             if (!double.IsFinite(digest.SlowThresholdMs) || digest.SlowThresholdMs < 0)
             {
                 errors.Add("Daily digest slowness threshold must be zero or greater.");
+            }
+            if (digest.CancellationTokenErrorThreshold < 0)
+            {
+                errors.Add("Daily digest CancellationToken error threshold must be zero or greater.");
             }
             if (!string.IsNullOrWhiteSpace(digest.RecipientEmail))
             {
