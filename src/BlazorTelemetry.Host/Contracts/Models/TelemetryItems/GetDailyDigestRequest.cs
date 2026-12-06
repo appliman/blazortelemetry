@@ -11,4 +11,5 @@ public sealed record GetDailyDigestRequest(
     string? ServiceName = null,
     string? ExcludedServiceName = null,
     bool IncludeDetails = false,
-    int MaxGroupsPerApplication = 50) : IRequest<QueryResult<DailyDigestReport>>;
+    int MaxGroupsPerApplication = 50,
+    int CancellationTokenErrorThreshold = DailyDigestEmailOptions.DEFAULT_CANCELLATION_TOKEN_ERROR_THRESHOLD) : IRequest<QueryResult<DailyDigestReport>>;

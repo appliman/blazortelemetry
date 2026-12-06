@@ -219,7 +219,15 @@
             {
                 var slowThresholdMs = _digestSlowThresholdMs;
                 await LoadPanel(
-                    () => Repository.GetDailyDigest(fromUtc, toUtc, slowThresholdMs, _selectedService, HostEnvironment.ApplicationName, _lifetime.Token, includeDetails: true),
+                    () => Repository.GetDailyDigest(
+                        fromUtc,
+                        toUtc,
+                        slowThresholdMs,
+                        _selectedService,
+                        HostEnvironment.ApplicationName,
+                        _lifetime.Token,
+                        includeDetails: true,
+                        cancellationTokenErrorThreshold: Options.DailyDigestEmail.CancellationTokenErrorThreshold),
                     _result => _dailyDigest = _result);
             }
             else if (_view == "dashboards")
