@@ -455,4 +455,138 @@ public sealed class DailyDigestHandlerTests : IAsyncLifetime
         Assert.Equal("The operation was canceled.", error.ExceptionMessage);
         Assert.Contains("at System.Net.Http.HttpClient.SendAsync()", error.StackTrace);
     }
+
+    [Fact]
+    public async Task DailyDigestIgnoresCancellationTokenErrorsBelowThreshold()
+    {
+        var dayStart = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        var dayEnd = dayStart.AddDays(1).AddTicks(-1);
+        var items = new List<TelemetryItem>();
+
+        for (var i = 0; i < 19; i++)
+        {
+            var variant = i % 4;
+            items.Add(new TelemetryItem
+            {
+                Kind = TelemetryKind.Log,
+                ServiceName = "Orders.Api",
+                TimestampUtc = dayStart.AddMinutes(i + 1),
+                ObservedUtc = dayStart.AddMinutes(i + 1),
+                Name = variant == 1 ? "CancellationToken aborted" : "RequestCancelled",
+                SeverityNumber = 17,
+                Body = variant switch
+                {
+                    1 => null,
+                    3 => "Aborted due to cancellationtoken timeout",
+                    _ => "Request aborted"
+                },
+                AttributesJson = variant switch
+                {
+                    0 => """{"exception.type":"MyApp.CustomCancellationTokenException","exception.message":"Aborted"}""",
+                    2 => """{"exception.type":"System.Exception","exception.message":"Failure while observing CancellationToken"}""",
+                    _ => "{}"
+                }
+            });
+        }
+
+        await _mediator.Store(items, CancellationToken.None);
+
+        var digest = await _mediator.GetDailyDigest(dayStart, dayEnd, 3000, null, null, CancellationToken.None, includeDetails: true);
+
+        Assert.Equal(1, digest.TotalApplications);
+        Assert.Equal(0, digest.AffectedApplications);
+        Assert.Equal(0, digest.TotalErrors);
+        Assert.Equal(0, digest.TotalErrorGroups);
+        Assert.Empty(digest.Applications);
+        Assert.Equal(["Orders.Api"], digest.HealthyApplications);
+    }
+
+    [Fact]
+    public async Task DailyDigestGroupsAllCancellationTokenErrorsWhenThresholdReachedPerApplication()
+    {
+        var dayStart = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        var dayEnd = dayStart.AddDays(1).AddTicks(-1);
+        var items = new List<TelemetryItem>();
+
+        // 20 CancellationToken errors in Orders.Api across logs and traces => grouped into 1 group.
+        for (var i = 0; i < 12; i++)
+        {
+            items.Add(new TelemetryItem
+            {
+                Kind = TelemetryKind.Log,
+                ServiceName = "Orders.Api",
+                TimestampUtc = dayStart.AddMinutes(i + 1),
+                ObservedUtc = dayStart.AddMinutes(i + 1),
+                Name = "RequestAborted",
+                SeverityNumber = 17,
+                Body = "Client disconnected",
+                AttributesJson = """{"exception.type":"MyApp.ClientCancellationTokenException","exception.message":"Aborted"}""",
+                TraceId = $"trace-ct-log-{i}",
+                SpanId = $"span-ct-log-{i}"
+            });
+        }
+
+        for (var i = 0; i < 8; i++)
+        {
+            items.Add(new TelemetryItem
+            {
+                Kind = TelemetryKind.Trace,
+                ServiceName = "Orders.Api",
+                TimestampUtc = dayStart.AddMinutes(20 + i),
+                ObservedUtc = dayStart.AddMinutes(20 + i),
+                Name = "GET /api/orders",
+                StatusCode = 2,
+                Body = "Waiting for CancellationToken failed",
+                TraceId = $"trace-ct-span-{i}",
+                SpanId = $"span-ct-span-{i}"
+            });
+        }
+
+        // 15 CancellationToken errors in Billing.Api (< 20 threshold) => ignored.
+        for (var i = 0; i < 15; i++)
+        {
+            items.Add(new TelemetryItem
+            {
+                Kind = TelemetryKind.Log,
+                ServiceName = "Billing.Api",
+                TimestampUtc = dayStart.AddMinutes(i + 1),
+                ObservedUtc = dayStart.AddMinutes(i + 1),
+                Name = "BillingAborted",
+                SeverityNumber = 17,
+                Body = "CancellationToken triggered"
+            });
+        }
+
+        await _mediator.Store(items, CancellationToken.None);
+
+        var digest = await _mediator.GetDailyDigest(dayStart, dayEnd, 3000, null, null, CancellationToken.None, includeDetails: true);
+
+        Assert.Equal(2, digest.TotalApplications);
+        Assert.Equal(1, digest.AffectedApplications);
+        Assert.Equal(20, digest.TotalErrors);
+        Assert.Equal(1, digest.TotalErrorGroups);
+        Assert.Equal(["Billing.Api"], digest.HealthyApplications);
+
+        var ordersApp = Assert.Single(digest.Applications);
+        Assert.Equal("Orders.Api", ordersApp.ServiceName);
+        Assert.Equal(20, ordersApp.TotalErrors);
+        var group = Assert.Single(ordersApp.Errors);
+        Assert.Equal("CancellationToken errors", group.Title);
+        Assert.Equal("Mixed", group.SourceKind);
+        Assert.Equal(20, group.Count);
+    }
+
+    [Fact]
+    public async Task DailyDigestRejectsNegativeCancellationTokenErrorThreshold()
+    {
+        var dayStart = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        var dayEnd = dayStart.AddDays(1).AddTicks(-1);
+
+        var result = await _mediator.Send(
+            new GetDailyDigestRequest(dayStart, dayEnd, CancellationTokenErrorThreshold: -1),
+            CancellationToken.None);
+
+        Assert.True(result.HasError);
+        Assert.Contains(result.BrokenRules, rule => rule.PropertyName == nameof(GetDailyDigestRequest.CancellationTokenErrorThreshold));
+    }
 }

@@ -64,10 +64,12 @@ The overview and operational dashboards remain usable on mobile, with compact na
 | Exploration | Global search, service filters, time windows, and live refresh |
 | Correlation | Navigation across logs, traces, and spans using `TraceId` and `SpanId` |
 | Dashboards | Request duration, error rate, HTTP method and status-code distributions, Entity Framework operations, activity, protocols, and endpoint insights |
+| Daily Digest | Per-application daily grouping of Error/Critical logs, HTTP `5xx`, error spans (with stack traces), and slowdowns (`>= 10,000 ms` by default), plus optional scheduled daily email delivery via Brevo |
 | Alerts | Alert rules, persistent incidents, and state tracking |
-| Notifications | Webhook, SMTP, and [ntfy](https://ntfy.sh/) |
+| Notifications | Webhook, [Brevo](https://www.brevo.com/) email, and [ntfy](https://ntfy.sh/) |
+| MCP server | Read-only Model Context Protocol tools (`telemetry_summary`, `telemetry_logs_query`, `telemetry_errors_query`, `telemetry_daily_digest`, etc.) for automated triage |
 | Security | Optional ingestion keys and passwordless TOTP authentication |
-| Storage | SQLite, automatic cleanup, separate retention policies, and a size budget |
+| Storage | SQLite, automatic cleanup, separate retention policies (capped at 7 days maximum), and a size budget |
 | Deployment | Local Docker, staging, and production behind Traefik |
 
 ## Architecture
@@ -78,12 +80,12 @@ flowchart LR
     B --> C[Bounded ingestion queue]
     C --> D[Asynchronous writer]
     D --> E[(SQLite)]
-    E --> F[Blazor dashboard]
-    E --> G[Alert engine]
-    G --> H[Webhook / SMTP / ntfy]
+    E --> F[Blazor dashboard & MCP server]
+    E --> G[Alert engine & Daily Digest]
+    G --> H[Webhook / Brevo / ntfy]
 ```
 
-OTLP reception is decoupled from database writes through a bounded queue. Background services then manage persistence, retention, alert evaluation, and notification delivery.
+OTLP reception is decoupled from database writes through a bounded queue. Background services then manage persistence, retention, alert evaluation, notification delivery, and scheduled Daily Digest emails.
 
 ## Quick start with Docker
 
@@ -138,7 +140,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddBlazorTelemetry();
 ```
 
-This single registration enables structured logs, ASP.NET Core request traces and metrics, `HttpClient` telemetry, runtime metrics, client and network address enrichment, HTTP headers and body sizes, and Entity Framework traces and operation metrics. Database statements remain disabled by default to avoid exporting sensitive query values.
+This single registration enables structured logs, ASP.NET Core request traces, `HttpClient` telemetry, process CPU/memory/network/disk metrics, client and network address enrichment, HTTP headers and body sizes, and Entity Framework traces and operation metrics. Database statements and `RuntimeInstrumentationEnabled` remain disabled by default, and high-cardinality unused metrics (`dns.lookup.duration`, `aspnetcore.components.render_diff.size`, `aspnetcore.components.update_parameters*`, and ASP.NET Core metrics other than `http.server.active_requests`) are dropped before export to keep SQLite storage lean.
 
 All standard `OTEL_*` environment variables remain supported. Options can also be overridden or extended in code:
 
@@ -231,17 +233,23 @@ The `BlazorTelemetry` section can be configured in `appsettings.json` or through
 | Key | Default | Description |
 | --- | ---: | --- |
 | `ConnectionString` | `Data Source=Data/telemetry.db` | Telemetry SQLite database |
-| `RawRetentionDays` | `7` | Retention for raw logs and traces |
-| `MetricRetentionDays` | `30` | Retention for metric points |
+| `RawRetentionDays` | `7` | Retention for raw logs, traces, and requests (`1` to `7` days max) |
+| `MetricRetentionDays` | `7` | Retention for metric points (`1` to `7` days max) |
 | `MaximumDatabaseBytes` | `10737418240` | Maximum database budget: 10 GiB |
 | `MaximumRequestBytes` | `8388608` | Maximum OTLP request size: 8 MiB |
 | `RequireIngestionKey` | `false` | Reject ingestion requests without a valid key when enabled |
 | `IngestionKeys` | `{}` | `application → key` dictionary |
+| `Brevo:ApiKey` | `""` | Brevo transactional API key for alert and Daily Digest emails |
+| `Brevo:From` | `""` | Verified Brevo sender email address |
+| `DailyDigestEmail:Enabled` | `false` | Enable scheduled daily email delivery of yesterday's Daily Digest |
+| `DailyDigestEmail:SendTime` | `08:00` | Local server time (`HH:mm`) for the daily digest email |
+| `DailyDigestEmail:RecipientEmail` | `""` | Target email address for the daily digest report |
+| `DailyDigestEmail:SlowThresholdMs` | `10000` | Slowness threshold in milliseconds for the daily digest |
 
 Environment variable example:
 
 ```bash
-BlazorTelemetry__RawRetentionDays=14
+BlazorTelemetry__RawRetentionDays=5
 ```
 
 ## Deploy behind Traefik
@@ -272,6 +280,8 @@ dotnet restore BlazorTelemetry.slnx
 dotnet test BlazorTelemetry.slnx --configuration Release
 dotnet run --project src/BlazorTelemetry.Host/BlazorTelemetry.Host.csproj
 ```
+
+In `Development`, the host binds the web UI to `https://localhost:8080` and OTLP gRPC to `http://0.0.0.0:4317`.
 
 The solution is split into focused projects:
 

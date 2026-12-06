@@ -84,7 +84,8 @@ public static class TelemetryItemExtensions
         string? excludedServiceName,
         CancellationToken cancellationToken,
         bool includeDetails = false,
-        int maxGroupsPerApplication = 50)
+        int maxGroupsPerApplication = 50,
+        int cancellationTokenErrorThreshold = DailyDigestEmailOptions.DEFAULT_CANCELLATION_TOKEN_ERROR_THRESHOLD)
     {
         var result = await mediator.Send(new GetDailyDigestRequest(
             fromUtc,
@@ -93,7 +94,8 @@ public static class TelemetryItemExtensions
             serviceName,
             excludedServiceName,
             includeDetails,
-            maxGroupsPerApplication), cancellationToken);
+            maxGroupsPerApplication,
+            cancellationTokenErrorThreshold), cancellationToken);
         if (result.HasError)
         {
             throw new InvalidOperationException(result.BrokenRules[0].Message);

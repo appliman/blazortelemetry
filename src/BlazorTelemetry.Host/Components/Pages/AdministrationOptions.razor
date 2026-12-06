@@ -169,10 +169,11 @@
         <section>
             <h2>Daily Digest email</h2>
             <div class="options-grid">
-                <div class="form-check form-switch"><InputCheckbox id="daily-digest-enabled" class="form-check-input" @bind-Value="_form.DailyDigestEmail.Enabled" /><label class="form-check-label" for="daily-digest-enabled">Enable daily digest email</label><div class="form-text">Sends yesterday's grouped errors and slowdowns once a day via Brevo.</div></div>
+                <div class="form-check form-switch"><InputCheckbox id="daily-digest-enabled" class="form-check-input" @bind-Value="_form.DailyDigestEmail.Enabled" /><label class="form-check-label" for="daily-digest-enabled">Enable daily digest email</label><div class="form-text">Sends yesterday's grouped errors and slowdowns once a day via Brevo when errors are present.</div></div>
                 <div><div class="form-floating"><InputText id="daily-digest-time" type="time" class="form-control" @bind-Value="_form.DailyDigestEmail.SendTime" placeholder="08:00" /><label for="daily-digest-time">Send time (local)</label></div><div class="form-text">Local server time in HH:mm format (default 08:00).</div></div>
                 <div><div class="form-floating"><InputText id="daily-digest-recipient" type="email" class="form-control" @bind-Value="_form.DailyDigestEmail.RecipientEmail" placeholder="Recipient email" maxlength="254" autocomplete="email" /><label for="daily-digest-recipient">Recipient email</label></div><div class="form-text">Email address that receives the daily digest report via Brevo.</div></div>
                 <div><div class="form-floating"><InputNumber id="daily-digest-slow-ms" class="form-control" min="0" @bind-Value="_form.DailyDigestEmail.SlowThresholdMs" placeholder="Slowness threshold" /><label for="daily-digest-slow-ms">Slowness threshold (ms)</label></div><div class="form-text">Minimum duration in milliseconds to include in slowdowns (default 10,000 ms).</div></div>
+                <div><div class="form-floating"><InputNumber id="daily-digest-cancellation-threshold" class="form-control" min="0" @bind-Value="_form.DailyDigestEmail.CancellationTokenErrorThreshold" placeholder="CancellationToken error threshold" /><label for="daily-digest-cancellation-threshold">CancellationToken error threshold</label></div><div class="form-text">Minimum daily occurrences per application before CancellationToken errors are reported (default 20).</div></div>
             </div>
         </section>
 

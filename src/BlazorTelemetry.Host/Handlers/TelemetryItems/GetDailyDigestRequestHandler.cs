@@ -43,6 +43,14 @@ internal sealed class GetDailyDigestRequestHandler(
             };
         }
 
+        if (request.CancellationTokenErrorThreshold < 0)
+        {
+            return new QueryResult<DailyDigestReport>
+            {
+                BrokenRules = [new BrokenRule("invalid_threshold", nameof(request.CancellationTokenErrorThreshold), "CancellationTokenErrorThreshold must be zero or greater.")]
+            };
+        }
+
         try
         {
             var data = await BuildDigest(request, cancellationToken);
@@ -272,7 +280,10 @@ internal sealed class GetDailyDigestRequestHandler(
             errorEntriesByService.TryGetValue(service, out var serviceErrors);
             slowdownEntriesByService.TryGetValue(service, out var serviceSlowdowns);
 
-            var errorCount = serviceErrors?.Count ?? 0;
+            var (regularErrors, cancellationTokenErrors) = PartitionErrors(serviceErrors);
+            var includeCancellationTokenErrors = cancellationTokenErrors.Count > 0
+                && cancellationTokenErrors.Count >= request.CancellationTokenErrorThreshold;
+            var errorCount = regularErrors.Count + (includeCancellationTokenErrors ? cancellationTokenErrors.Count : 0);
             var slowdownCount = serviceSlowdowns?.Count ?? 0;
 
             if (errorCount == 0 && slowdownCount == 0)
@@ -281,7 +292,11 @@ internal sealed class GetDailyDigestRequestHandler(
                 continue;
             }
 
-            var groupedErrors = BuildErrorGroups(serviceErrors, request.IncludeDetails, maxGroups);
+            var groupedErrors = BuildCombinedErrorGroups(
+                regularErrors,
+                includeCancellationTokenErrors ? cancellationTokenErrors : null,
+                request.IncludeDetails,
+                maxGroups);
             var groupedSlowdowns = BuildSlowdownGroups(serviceSlowdowns, request.IncludeDetails, maxGroups);
 
             double? appMaxDuration = groupedSlowdowns.Count > 0
@@ -589,6 +604,112 @@ internal sealed class GetDailyDigestRequestHandler(
         }
 
         return query;
+    }
+
+    private static (List<ErrorEntry> RegularErrors, List<ErrorEntry> CancellationTokenErrors) PartitionErrors(List<ErrorEntry>? entries)
+    {
+        var regularErrors = new List<ErrorEntry>();
+        var cancellationTokenErrors = new List<ErrorEntry>();
+        if (entries is null || entries.Count == 0)
+        {
+            return (regularErrors, cancellationTokenErrors);
+        }
+
+        foreach (var entry in entries)
+        {
+            if (IsCancellationTokenError(entry))
+            {
+                cancellationTokenErrors.Add(entry);
+            }
+            else
+            {
+                regularErrors.Add(entry);
+            }
+        }
+
+        return (regularErrors, cancellationTokenErrors);
+    }
+
+    private static bool IsCancellationTokenError(ErrorEntry entry)
+    {
+        var matchesExceptionType = !string.IsNullOrWhiteSpace(entry.ExceptionType)
+            && entry.ExceptionType.Contains("CancellationToken", StringComparison.OrdinalIgnoreCase);
+        var matchesTitle = !string.IsNullOrWhiteSpace(entry.Title)
+            && entry.Title.Contains("CancellationToken", StringComparison.OrdinalIgnoreCase);
+        var matchesMessage = !string.IsNullOrWhiteSpace(entry.ExceptionMessage)
+            && entry.ExceptionMessage.Contains("CancellationToken", StringComparison.OrdinalIgnoreCase);
+        var matchesBody = !string.IsNullOrWhiteSpace(entry.SampleBody)
+            && entry.SampleBody.Contains("CancellationToken", StringComparison.OrdinalIgnoreCase);
+
+        var result = matchesExceptionType || matchesTitle || matchesMessage || matchesBody;
+        return result;
+    }
+
+    private static IReadOnlyList<DailyErrorGroup> BuildCombinedErrorGroups(
+        List<ErrorEntry> regularErrors,
+        List<ErrorEntry>? cancellationTokenErrors,
+        bool includeDetails,
+        int maxGroups)
+    {
+        var regularGroups = BuildErrorGroups(regularErrors, includeDetails, maxGroups);
+        if (cancellationTokenErrors is null || cancellationTokenErrors.Count == 0)
+        {
+            return regularGroups;
+        }
+
+        var cancellationGroup = BuildCancellationTokenGroup(cancellationTokenErrors, includeDetails);
+        var result = regularGroups
+            .Append(cancellationGroup)
+            .OrderByDescending(item => item.Count)
+            .ThenByDescending(item => item.LastSeenUtc)
+            .Take(maxGroups)
+            .ToArray();
+        return result;
+    }
+
+    private static DailyErrorGroup BuildCancellationTokenGroup(
+        List<ErrorEntry> entries,
+        bool includeDetails)
+    {
+        var latestWithTrace = entries
+            .OrderByDescending(item => item.TraceId is not null)
+            .ThenByDescending(item => item.TimestampUtc)
+            .First();
+        var latest = entries.OrderByDescending(item => item.TimestampUtc).First();
+        var earliest = entries.OrderBy(item => item.TimestampUtc).First();
+
+        var distinctSourceKinds = entries.Select(item => item.SourceKind).Distinct(StringComparer.Ordinal).ToArray();
+        var sourceKind = distinctSourceKinds.Length == 1 ? distinctSourceKinds[0] : "Mixed";
+        var hasCritical = entries.Any(item => string.Equals(item.SeverityLabel, "CRITICAL", StringComparison.OrdinalIgnoreCase));
+        var severityLabel = hasCritical ? "CRITICAL" : "ERROR";
+
+        var distinctScopes = entries
+            .Select(item => item.Scope)
+            .Where(scope => !string.IsNullOrWhiteSpace(scope))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var hasSingleSharedScope = distinctScopes.Length == 1 && entries.All(item => string.Equals(item.Scope, distinctScopes[0], StringComparison.Ordinal));
+        var scope = hasSingleSharedScope ? distinctScopes[0] : null;
+
+        var result = new DailyErrorGroup(
+            SourceKind: sourceKind,
+            SeverityLabel: severityLabel,
+            Title: "CancellationToken errors",
+            Scope: scope,
+            Count: entries.Count,
+            FirstSeenUtc: earliest.TimestampUtc,
+            LastSeenUtc: latest.TimestampUtc,
+            SampleTraceId: latestWithTrace.TraceId,
+            SampleSpanId: latestWithTrace.SpanId,
+            ExceptionType: includeDetails ? latest.ExceptionType : null,
+            ExceptionMessage: includeDetails ? latest.ExceptionMessage : null,
+            StackTrace: includeDetails ? latest.StackTrace : null,
+            SampleBody: includeDetails ? latest.SampleBody : null,
+            HttpMethod: includeDetails ? latest.HttpMethod : null,
+            Route: includeDetails ? latest.Route : null,
+            Url: includeDetails ? latest.Url : null,
+            StatusCode: includeDetails ? latest.StatusCode : null);
+        return result;
     }
 
     private static IReadOnlyList<DailyErrorGroup> BuildErrorGroups(
