@@ -6,9 +6,12 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using OpenTelemetry;
+using OpenTelemetry.Trace;
 using OpenTelemetry.Exporter;
 using OpenTelemetry.Metrics;
 
@@ -148,6 +151,96 @@ public sealed class BlazorTelemetryClientTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EntityFrameworkInstrumentationTracesRealSqliteCommands(bool captureSql)
+    {
+        const string statement = "SELECT {0} /* stable instrumentation test */";
+        const string parameterValue = "private parameter value";
+        using var root = new Activity("sqlite-test").SetIdFormat(ActivityIdFormat.W3C).Start();
+        using var processor = new CommandActivityProcessor(root.TraceId);
+        using var tracer = Sdk.CreateTracerProviderBuilder()
+            .AddBlazorTelemetryEntityFrameworkInstrumentation(options => options.CaptureDatabaseStatements = captureSql)
+            .AddProcessor(processor)
+            .Build();
+        using var metrics = new EntityFrameworkTelemetryEnricher();
+        await metrics.StartAsync(CancellationToken.None);
+        var completed = 0L;
+        var failed = 0L;
+        using var meterListener = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == EntityFrameworkTelemetryEnricher.METER_NAME)
+                {
+                    listener.EnableMeasurementEvents(instrument);
+                }
+            }
+        };
+        meterListener.SetMeasurementEventCallback<long>((instrument, value, _, _) =>
+        {
+            if (Activity.Current?.TraceId != root.TraceId)
+            {
+                return;
+            }
+
+            if (instrument.Name == EntityFrameworkTelemetryEnricher.COMMANDS_METRIC_NAME)
+            {
+                completed += value;
+            }
+            if (instrument.Name == EntityFrameworkTelemetryEnricher.FAILURES_METRIC_NAME)
+            {
+                failed += value;
+            }
+        });
+        meterListener.Start();
+
+        await using var db = new DbContext(new DbContextOptionsBuilder()
+            .UseSqlite("Data Source=:memory:")
+            .Options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.ExecuteSqlRawAsync(statement, parameterValue);
+        await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlRawAsync("SELECT * FROM missing_table"));
+        await metrics.StopAsync(CancellationToken.None);
+
+        Assert.Equal(2, processor.Commands.Count);
+        Assert.Equal(2, completed);
+        Assert.Equal(1, failed);
+        foreach (var command in processor.Commands)
+        {
+            Assert.Equal(root.SpanId, command.ParentSpanId);
+            Assert.Equal(ActivityKind.Client, command.Kind);
+            Assert.Equal("sqlite", command.GetTagItem("db.system.name"));
+            Assert.Equal("read", command.GetTagItem("db.operation.type"));
+            Assert.DoesNotContain(command.TagObjects, tag => tag.Value?.ToString()?.Contains(parameterValue) == true);
+            if (!captureSql)
+            {
+                Assert.Null(command.GetTagItem("db.query.text"));
+            }
+        }
+
+        if (captureSql)
+        {
+            Assert.Contains("stable instrumentation test", Assert.IsType<string>(processor.Commands[0].GetTagItem("db.query.text")));
+        }
+        Assert.Equal(ActivityStatusCode.Error, processor.Commands[1].Status);
+        Assert.NotNull(processor.Commands[1].GetTagItem("error.type"));
+    }
+
+    private sealed class CommandActivityProcessor(ActivityTraceId traceId) : BaseProcessor<Activity>
+    {
+        public List<Activity> Commands { get; } = [];
+
+        public override void OnEnd(Activity data)
+        {
+            if (data.TraceId == traceId && data.Source.Name == EntityFrameworkTelemetryEnricher.ACTIVITY_SOURCE_NAME)
+            {
+                Commands.Add(data);
+            }
+        }
+    }
+
     [Fact]
     public async Task EntityFrameworkTelemetryEnricherRecordsUsefulLowCardinalityMetrics()
     {
@@ -170,7 +263,7 @@ public sealed class BlazorTelemetryClientTests
 
         using var enricher = new EntityFrameworkTelemetryEnricher();
         await enricher.StartAsync(CancellationToken.None);
-        using var source = new ActivitySource("OpenTelemetry.Instrumentation.EntityFrameworkCore");
+        using var source = new ActivitySource(EntityFrameworkTelemetryEnricher.ACTIVITY_SOURCE_NAME);
         using (var activity = source.StartActivity("SELECT", ActivityKind.Client))
         {
             Assert.NotNull(activity);
