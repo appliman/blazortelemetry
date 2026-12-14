@@ -378,4 +378,150 @@ public sealed partial class TelemetryCqrsTests
         Assert.Single(dashboard.ActiveCircuitsSeries);
     }
 
+    [Fact]
+    public async Task GetMetricCatalogReturnsAllInstrumentsAndMultiBucketSeriesBeyond200Samples()
+    {
+        var from = new DateTimeOffset(2026, 11, 18, 10, 0, 0, TimeSpan.Zero);
+        var to = from.AddHours(1);
+        var items = new List<TelemetryItem>();
+
+        for (var index = 0; index < 80; index++)
+        {
+            var timestamp = from.AddSeconds(index * 45);
+            var gauge = CreateMetric(timestamp, "process.memory.usage", 100 + index, "gauge", "By");
+            gauge.ScopeName = "BlazorTelemetry.Process";
+            items.Add(gauge);
+
+            var monotonic = CreateMetric(timestamp, "aspnetcore.routing.match_attempts", 10 + index * 5, "sum", "{match_attempt}");
+            monotonic.ScopeName = "Microsoft.AspNetCore.Routing";
+            monotonic.IsMonotonic = true;
+            monotonic.StartTimeUtc = from.AddMinutes(-10);
+            items.Add(monotonic);
+
+            var nonMonotonic = CreateMetric(timestamp, "aspnetcore.components.circuit.active", (index % 5) + 1, "sum", "{circuit}");
+            nonMonotonic.ScopeName = "Microsoft.AspNetCore.Components.Server";
+            nonMonotonic.IsMonotonic = false;
+            items.Add(nonMonotonic);
+
+            var histogram = CreateHistogram(timestamp, "aspnetcore.components.handle_event.duration", 0.5 * (index + 1), index + 1, [0.1, 0.5, 1.0], [1, 1, 0, 0], "{}");
+            histogram.ScopeName = "Microsoft.AspNetCore.Components.Lifecycle";
+            histogram.StartTimeUtc = from.AddMinutes(-10);
+            items.Add(histogram);
+        }
+
+        await _mediator.Store(items, CancellationToken.None);
+
+        var catalog = await _mediator.GetMetricCatalog(from, to, "web", null, CancellationToken.None);
+
+        Assert.Equal(320, catalog.TotalSamples);
+        Assert.False(catalog.IsTruncated);
+        Assert.Equal(4, catalog.Instruments.Count);
+
+        var gaugeInstrument = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "process.memory.usage");
+        Assert.Equal(MetricChartKind.Area, gaugeInstrument.ChartKind);
+        Assert.Equal(MetricMiniChart.DEFAULT_BUCKET_COUNT, gaugeInstrument.Buckets.Count);
+        Assert.True(gaugeInstrument.Buckets.Count(value => value.HasValue) > 10);
+
+        var monotonicInstrument = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "aspnetcore.routing.match_attempts");
+        Assert.Equal(MetricChartKind.Bar, monotonicInstrument.ChartKind);
+        Assert.True(monotonicInstrument.Buckets.Count(value => value is > 0d) > 10);
+
+        var nonMonotonicInstrument = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "aspnetcore.components.circuit.active");
+        Assert.Equal(MetricChartKind.Area, nonMonotonicInstrument.ChartKind);
+        Assert.True(nonMonotonicInstrument.Buckets.Count(value => value.HasValue) > 10);
+
+        var histogramInstrument = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "aspnetcore.components.handle_event.duration");
+        Assert.Equal(MetricChartKind.Bar, histogramInstrument.ChartKind);
+        Assert.True(histogramInstrument.Buckets.Count(value => value is > 0d) > 10);
+    }
+
+    [Fact]
+    public async Task GetMetricCatalogHandlesCumulativeCounterBaselinesResetsAndDeltaCounters()
+    {
+        var from = new DateTimeOffset(2026, 11, 18, 12, 0, 0, TimeSpan.Zero);
+        var to = from.AddMinutes(24);
+
+        var cumulativeOldStart = new[]
+        {
+            CreateMetric(from.AddMinutes(1), "counter.old", 1000, "sum", "1"),
+            CreateMetric(from.AddMinutes(2), "counter.old", 1020, "sum", "1"),
+            CreateMetric(from.AddMinutes(3), "counter.old", 5, "sum", "1"),
+            CreateMetric(from.AddMinutes(4), "counter.old", 15, "sum", "1")
+        };
+        foreach (var item in cumulativeOldStart)
+        {
+            item.IsMonotonic = true;
+            item.StartTimeUtc = from.AddHours(-1);
+        }
+
+        var cumulativeNewStart = new[]
+        {
+            CreateMetric(from.AddMinutes(1), "counter.new", 50, "sum", "1"),
+            CreateMetric(from.AddMinutes(2), "counter.new", 80, "sum", "1")
+        };
+        foreach (var item in cumulativeNewStart)
+        {
+            item.IsMonotonic = true;
+            item.StartTimeUtc = from;
+        }
+
+        var deltaCounter = new[]
+        {
+            CreateMetric(from.AddMinutes(1).AddSeconds(10), "counter.delta", 7, "sum", "1"),
+            CreateMetric(from.AddMinutes(1).AddSeconds(20), "counter.delta", 3, "sum", "1"),
+            CreateMetric(from.AddMinutes(2).AddSeconds(10), "counter.delta", 9, "sum", "1")
+        };
+        foreach (var item in deltaCounter)
+        {
+            item.IsMonotonic = true;
+            item.AggregationTemporality = "Delta";
+        }
+
+        await _mediator.Store([.. cumulativeOldStart, .. cumulativeNewStart, .. deltaCounter], CancellationToken.None);
+
+        var catalog = await _mediator.GetMetricCatalog(from, to, "web", null, CancellationToken.None);
+
+        var oldCounter = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "counter.old");
+        Assert.Equal(0d, oldCounter.Buckets[1]);
+        Assert.Equal(20d, oldCounter.Buckets[2]);
+        Assert.Equal(5d, oldCounter.Buckets[3]);
+        Assert.Equal(10d, oldCounter.Buckets[4]);
+
+        var newCounter = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "counter.new");
+        Assert.Equal(50d, newCounter.Buckets[1]);
+        Assert.Equal(30d, newCounter.Buckets[2]);
+
+        var delta = Assert.Single(catalog.Instruments, item => item.LatestSample.Name == "counter.delta");
+        Assert.Equal(10d, delta.Buckets[1]);
+        Assert.Equal(9d, delta.Buckets[2]);
+    }
+
+    [Fact]
+    public async Task GetMetricCatalogFiltersByServiceSearchAndTimeRange()
+    {
+        var from = new DateTimeOffset(2026, 11, 18, 14, 0, 0, TimeSpan.Zero);
+        var to = from.AddMinutes(30);
+
+        var webCpu = CreateMetric(from.AddMinutes(5), "process.cpu.time", 12, "sum", "s");
+        webCpu.ScopeName = "BlazorTelemetry.Process";
+        webCpu.Body = "CPU time consumed";
+
+        var webOutside = CreateMetric(to.AddMinutes(5), "process.cpu.outside", 99, "sum", "s");
+
+        var apiMem = CreateMetric(from.AddMinutes(5), "process.memory.usage", 256, "gauge", "By");
+        apiMem.ServiceName = "api";
+        apiMem.ScopeName = "BlazorTelemetry.Process";
+
+        await _mediator.Store([webCpu, webOutside, apiMem], CancellationToken.None);
+
+        var webOnly = await _mediator.GetMetricCatalog(from, to, "web", "CPU", CancellationToken.None);
+        var single = Assert.Single(webOnly.Instruments);
+        Assert.Equal("process.cpu.time", single.LatestSample.Name);
+        Assert.Equal("web", single.LatestSample.ServiceName);
+
+        var empty = await _mediator.GetMetricCatalog(from, to, "missing", null, CancellationToken.None);
+        Assert.Empty(empty.Instruments);
+        Assert.Equal(0, empty.TotalSamples);
+    }
+
 }

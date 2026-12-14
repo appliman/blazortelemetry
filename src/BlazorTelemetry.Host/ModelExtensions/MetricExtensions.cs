@@ -65,4 +65,22 @@ public static class MetricExtensions
         return result.Data!;
     }
 
+    internal static async Task<MetricCatalogPage> GetMetricCatalog(
+        this IMediator mediator,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        string? serviceName,
+        string? search,
+        CancellationToken cancellationToken)
+    {
+        var result = await mediator.Send(new GetMetricCatalogRequest(fromUtc, toUtc, serviceName, search), cancellationToken);
+        if (result.HasError)
+        {
+            throw new InvalidOperationException(result.BrokenRules[0].Message);
+        }
+
+        var data = result.Data!;
+        return data;
+    }
+
 }

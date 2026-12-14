@@ -197,22 +197,7 @@ public static class BlazorTelemetryClientServiceCollectionExtensions
 
         if (options.EntityFrameworkCoreInstrumentationEnabled)
         {
-            tracing.AddEntityFrameworkCoreInstrumentation(instrumentation =>
-            {
-                options.ConfigureEntityFrameworkCore?.Invoke(instrumentation);
-                var enrich = instrumentation.EnrichWithIDbCommand;
-                instrumentation.EnrichWithIDbCommand = (activity, command) =>
-                {
-                    EntityFrameworkTelemetryEnricher.Enrich(activity, command);
-
-                    if (options.CaptureDatabaseStatements)
-                    {
-                        activity.SetTag("db.query.text", Truncate(command.CommandText, options.MaximumAttributeLength));
-                    }
-
-                    enrich?.Invoke(activity, command);
-                };
-            });
+            tracing.AddBlazorTelemetryEntityFrameworkInstrumentation(instrumentation => ConfigureDatabaseCommands(instrumentation, options));
         }
 
         foreach (var source in options.Sources.Distinct(StringComparer.Ordinal))
@@ -252,6 +237,12 @@ public static class BlazorTelemetryClientServiceCollectionExtensions
         if (options.EntityFrameworkCoreInstrumentationEnabled && options.EntityFrameworkMetricsEnabled)
         {
             metrics.AddMeter(EntityFrameworkTelemetryEnricher.METER_NAME);
+            if (!options.TracesEnabled)
+            {
+                var instrumentation = new EntityFrameworkInstrumentationOptions();
+                ConfigureDatabaseCommands(instrumentation, options);
+                metrics.AddInstrumentation(() => new EntityFrameworkCommandListener(instrumentation));
+            }
         }
 
         foreach (var meter in options.Meters.Distinct(StringComparer.Ordinal))
@@ -381,9 +372,11 @@ public static class BlazorTelemetryClientServiceCollectionExtensions
         return !options.ExcludedPathPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string Truncate(string value, int maximumLength)
+    private static void ConfigureDatabaseCommands(EntityFrameworkInstrumentationOptions instrumentation, BlazorTelemetryClientOptions options)
     {
-        return value.Length <= maximumLength ? value : value[..maximumLength];
+        instrumentation.CaptureDatabaseStatements = options.CaptureDatabaseStatements;
+        instrumentation.MaximumAttributeLength = options.MaximumAttributeLength;
+        options.ConfigureEntityFrameworkCore?.Invoke(instrumentation);
     }
 
     private static Uri? ReadEndpoint(string variableName)
