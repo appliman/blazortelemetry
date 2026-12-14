@@ -13,7 +13,7 @@ public sealed class EntityFrameworkTelemetryEnricher : IHostedService, IDisposab
     public const string ACTIVE_COMMANDS_METRIC_NAME = "blazortelemetry.entity_framework.active_commands";
     public const string DURATION_METRIC_NAME = "blazortelemetry.entity_framework.command.duration";
 
-    private const string ACTIVITY_SOURCE_NAME = "OpenTelemetry.Instrumentation.EntityFrameworkCore";
+    public const string ACTIVITY_SOURCE_NAME = "BlazorTelemetry.EntityFrameworkCore";
     private readonly Meter _meter = new(METER_NAME, "1.0.0");
     private readonly Counter<long> _commands;
     private readonly Counter<long> _failures;
