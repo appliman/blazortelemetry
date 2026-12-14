@@ -46,7 +46,8 @@
     private string? _metricMeter;
     private string _metricSearchText = string.Empty;
     private string _metricSearch = string.Empty;
-    private ILookup<(string Service, string Meter, string Name), TelemetryItem> _metricInstruments = Array.Empty<TelemetryItem>().ToLookup(MetricIdentity);
+    private IReadOnlyList<MetricCatalogInstrument> _metricInstruments = [];
+    private bool _metricCatalogTruncated;
     private TelemetryItem? _selectedMetric;
     private ElementReference _metricCloseButton;
     private ElementReference _metricContent;
@@ -167,14 +168,25 @@
             {
                 await LoadPanel(() => Repository.GetSummary(fromUtc, _lifetime.Token, toUtc, _selectedService), _result => _summary = _result with { Services = _result.Services.Where(service => !string.Equals(service, HostEnvironment.ApplicationName, StringComparison.Ordinal)).ToArray() }, _finishLoading: _view != "metrics");
             }
-            if (_view is "logs" or "traces" or "metrics" or "requests")
+            if (_view == "metrics")
+            {
+                await LoadPanel(() => Repository.GetMetricCatalog(fromUtc, toUtc, _selectedService, _querySearch, _lifetime.Token), _result =>
+                {
+                    _metricInstruments = _result.Instruments;
+                    _metricCatalogTruncated = _result.IsTruncated;
+                });
+                if (_selectedMetric is { } _metric)
+                {
+                    await LoadMetricDetails(_metric, fromUtc, toUtc);
+                }
+            }
+            else if (_view is "logs" or "traces" or "requests")
             {
                 var kind = _view switch
                 {
                     "logs" => TelemetryKind.Log,
                     "traces" => TelemetryKind.Trace,
-                    "requests" => TelemetryKind.Request,
-                    _ => TelemetryKind.Metric
+                    _ => TelemetryKind.Request
                 };
                 var (minimumSeverityNumber, maximumSeverityNumber) = _view == "logs"
                     ? LogSeverityRange(_queryLogLevel)
@@ -200,15 +212,7 @@
                     IsOutgoingRequest: _view == "requests" ? _queryRequestDirection switch { "in" => false, "out" => true, _ => (bool?)null } : null), _lifetime.Token), _result =>
                 {
                     _page = _result;
-                    if (_view == "metrics")
-                    {
-                        _metricInstruments = _result.Items.ToLookup(MetricIdentity);
-                    }
                 });
-                if (_view == "metrics" && _selectedMetric is { } _metric)
-                {
-                    await LoadMetricDetails(_metric, fromUtc, toUtc);
-                }
             }
             else if (_view == "alerts")
             {
@@ -560,39 +564,10 @@
         return _result;
     }
 
-    private static List<MetricSeriesPoint> MetricSamples(IEnumerable<TelemetryItem> _items, TelemetryItem _latest, int _limit)
-    {
-        var _seriesKey = MetricCounter.SeriesKey(_latest);
-        // Use one resource and attribute series so the chart never joins unrelated measurements.
-        var _result = _items
-            .Where(_item => _item.NumericValue is double _value && double.IsFinite(_value)
-                && _item.MetricType == _latest.MetricType && _item.Unit == _latest.Unit
-                && MetricCounter.SeriesKey(_item) == _seriesKey)
-            .Take(_limit)
-            .Reverse()
-            .Select(_item => new MetricSeriesPoint(_item.TimestampUtc, _item.NumericValue.GetValueOrDefault()))
-            .ToList();
-        return _result;
-    }
-
-    private static string MetricTrend(IReadOnlyList<MetricSeriesPoint> _samples)
-    {
-        var _minimum = _samples.Min(_sample => _sample.Value);
-        var _maximum = _samples.Max(_sample => _sample.Value);
-        var _scale = Math.Max(Math.Abs(_minimum), Math.Abs(_maximum));
-        var _duration = (_samples[^1].TimestampUtc - _samples[0].TimestampUtc).TotalMilliseconds;
-        var _result = string.Join(' ', _samples.Select((_sample, _index) =>
-        {
-            var _fraction = _duration > 0 ? (_sample.TimestampUtc - _samples[0].TimestampUtc).TotalMilliseconds / _duration : (double)_index / (_samples.Count - 1);
-            var _height = _minimum == _maximum ? 14 : 26 - 24 * (_sample.Value / _scale - _minimum / _scale) / (_maximum / _scale - _minimum / _scale);
-            return $"{TraceNumber(2 + 176 * _fraction)},{TraceNumber(_height)}";
-        }));
-        return _result;
-    }
-
     private void ResetMetrics()
     {
-        _metricInstruments = Array.Empty<TelemetryItem>().ToLookup(MetricIdentity);
+        _metricInstruments = [];
+        _metricCatalogTruncated = false;
         _selectedMetric = null;
         _focusMetricDrawer = false;
         _restoreMetric = null;
@@ -887,7 +862,7 @@
         else if (_restoreMetric is { } _instrument)
         {
             _restoreMetric = null;
-            var _sample = _metricInstruments[_instrument].FirstOrDefault();
+            var _sample = _metricInstruments.FirstOrDefault(_entry => MetricIdentity(_entry.LatestSample) == _instrument)?.LatestSample;
             var _target = _sample is null ? "bt-metric-search" : $"bt-metric-card-{_sample.Id}";
             try
             {
@@ -1119,9 +1094,17 @@
         }
         else if (_activeView == "metrics")
         {
-            var _meters = _metricInstruments.ToLookup(_instrument => _instrument.Key.Meter, StringComparer.Ordinal);
+            var _meters = _metricInstruments.ToLookup(_instrument => _instrument.LatestSample.ScopeName ?? string.Empty, StringComparer.Ordinal);
             var _visibleInstruments = _metricMeter is null ? _metricInstruments.AsEnumerable() : _meters[_metricMeter];
-            var _servicesWithMetrics = _visibleInstruments.GroupBy(_instrument => _instrument.Key.Service, StringComparer.Ordinal).OrderBy(_group => _group.Key, StringComparer.OrdinalIgnoreCase);
+            var _servicesWithMetrics = _visibleInstruments.GroupBy(_instrument => _instrument.LatestSample.ServiceName, StringComparer.Ordinal).OrderBy(_group => _group.Key, StringComparer.OrdinalIgnoreCase);
+            <svg class="bt-metric-defs" aria-hidden="true" focusable="false">
+                <defs>
+                    <linearGradient id="bt-metric-area-fill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="var(--blue)" stop-opacity="0.42" />
+                        <stop offset="100%" stop-color="var(--blue)" stop-opacity="0.03" />
+                    </linearGradient>
+                </defs>
+            </svg>
             <div class="bt-metrics-view">
                 <aside class="bt-metric-filters" aria-label="Instrument filters">
                     <form class="bt-metric-search" @onsubmit="SearchMetrics" @onsubmit:preventDefault>
@@ -1147,9 +1130,9 @@
                 <section class="bt-metric-catalog" aria-labelledby="bt-metric-catalog-title">
                     <header class="bt-metric-catalog-header">
                         <h2 id="bt-metric-catalog-title">@(_metricMeter switch { null => "All instruments", "" => "Unknown source", _ => _metricMeter })</h2>
-                        @if (_page.IsTruncated)
+                        @if (_metricCatalogTruncated)
                         {
-                            <p>Showing instruments from the @_page.Items.Count.ToString("N0") most recent matching samples.</p>
+                            <p>Showing the first @_metricInstruments.Count.ToString("N0") matching instruments.</p>
                         }
                     </header>
                     @if (!_visibleInstruments.Any())
@@ -1161,15 +1144,15 @@
                         <section class="bt-metric-service" @key="_group.Key">
                             <h3>@_group.Key <span class="bt-metric-count">@_group.Count()</span></h3>
                             <div class="bt-metric-grid">
-                                @foreach (var _instrument in _group.OrderBy(_item => _item.Key.Name, StringComparer.OrdinalIgnoreCase).ThenBy(_item => _item.Key.Meter, StringComparer.OrdinalIgnoreCase))
+                                @foreach (var _instrument in _group.OrderBy(_item => _item.LatestSample.Name, StringComparer.OrdinalIgnoreCase).ThenBy(_item => _item.LatestSample.ScopeName ?? string.Empty, StringComparer.OrdinalIgnoreCase))
                                 {
-                                    var _sample = _instrument.First();
-                                    var _samples = MetricSamples(_instrument, _sample, 32);
-                                    <button id="bt-metric-card-@_sample.Id" class="bt-metric-card" type="button" @key="_instrument.Key" aria-haspopup="dialog" @onclick="() => SelectMetric(_sample)">
+                                    var _sample = _instrument.LatestSample;
+                                    var _identity = MetricIdentity(_sample);
+                                    <button id="bt-metric-card-@_sample.Id" class="bt-metric-card" type="button" @key="_identity" aria-haspopup="dialog" @onclick="() => SelectMetric(_sample)">
                                         <span class="bt-metric-tags">
-                                            @if (!string.IsNullOrEmpty(_instrument.Key.Meter))
+                                            @if (!string.IsNullOrEmpty(_sample.ScopeName))
                                             {
-                                                <span title="@_instrument.Key.Meter">@_instrument.Key.Meter</span>
+                                                <span title="@_sample.ScopeName">@_sample.ScopeName</span>
                                             }
                                             @if (!string.IsNullOrWhiteSpace(_sample.MetricType))
                                             {
@@ -1182,15 +1165,19 @@
                                             <strong>@MetricValue(_sample.NumericValue)</strong>
                                             <span>@_sample.Unit</span>
                                         </span>
-                                        <svg class="bt-metric-trend" viewBox="0 0 180 28" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-                                            <line class="bt-metric-baseline" x1="0" y1="27" x2="180" y2="27" />
-                                            @if (_samples.Count == 1)
+                                        <svg class="bt-metric-trend" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                                            <line class="bt-metric-baseline" x1="0" y1="47" x2="240" y2="47" />
+                                            @if (_instrument.ChartKind == MetricChartKind.Bar)
                                             {
-                                                <line class="bt-metric-trend-line" x1="174" y1="14" x2="178" y2="14" />
+                                                @foreach (var _bar in MetricMiniChart.BuildBars(_instrument.Buckets))
+                                                {
+                                                    <rect class="bt-metric-bar" x="@MetricMiniChart.FormatNumber(_bar.X)" y="@MetricMiniChart.FormatNumber(_bar.Y)" width="@MetricMiniChart.FormatNumber(_bar.Width)" height="@MetricMiniChart.FormatNumber(_bar.Height)" rx="1" />
+                                                }
                                             }
-                                            else if (_samples.Count > 1)
+                                            else if (MetricMiniChart.BuildArea(_instrument.Buckets) is { } _area)
                                             {
-                                                <polyline class="bt-metric-trend-line" points="@MetricTrend(_samples)" />
+                                                <path class="bt-metric-area" d="@_area.FillPath" />
+                                                <path class="bt-metric-trend-line" d="@_area.LinePath" />
                                             }
                                         </svg>
                                     </button>

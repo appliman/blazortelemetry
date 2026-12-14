@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute AS runtime
 WORKDIR /app
 EXPOSE 8080
 EXPOSE 4317
@@ -14,7 +14,7 @@ RUN apt-get update \
     && mkdir -p /data \
     && chown -R $APP_UID:$APP_UID /data /app
 
-FROM mcr.microsoft.com/dotnet/sdk:11.0.100-resolute AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101-resolute AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 RUN apt-get update \
