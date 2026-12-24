@@ -443,3 +443,4 @@ FodyWeavers.xsd
 *.msm
 *.msp
 /src/BlazorTelemetry.Host/Data/sidebar-account-validation-keys
+**/appsettings.local.json
